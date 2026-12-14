@@ -500,8 +500,8 @@ def refresh_job(db, row):
         d, _ = awsc.batch_describe(row.runner_id)
         if isinstance(d, dict) and d.get("status") == "FAILED":
             nst, msg = "FAILED", "batch: " + (d.get("statusReason") or "")
-        elif isinstance(d, dict):
-            nst = "STARTING" if d.get("status") == "RUNNING" else "SUBMITTED"
+        elif isinstance(d, dict) and d.get("status") in ("STARTING", "RUNNING"):
+            nst = "STARTING"   # コンテナは動き出したが、ワーカーはまだ status.json を書いていない
     if nst != row.status or msg != (row.message or ""):
         touch(row, status=nst, message=msg)
         db.commit()

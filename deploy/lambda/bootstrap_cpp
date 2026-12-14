@@ -1,0 +1,8 @@
+#!/bin/sh
+# C++ 版の Lambda（provided.al2023）。lambda_server を立て、lambda-adapter が Runtime API とつなぐ
+cd /var/task
+export PORT=8080 AWS_LWA_PORT=8080 AWS_LWA_READINESS_CHECK_PATH=/health
+export HTML_DIR=/var/task/html JOBS_SPEC=/var/task/spec/jobs.json
+export LD_LIBRARY_PATH=/var/task/lib:$LD_LIBRARY_PATH
+./lambda_server &
+exec ./lambda-adapter

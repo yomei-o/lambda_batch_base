@@ -116,7 +116,7 @@ def test_index(browser, base, email, pw, tmp, cleanup):
     page.select_option("#jtype", "probe")
     page.click("#btnSubmit")
     page.wait_for_selector("#detail b.st-SUCCEEDED", timeout=120000)
-    with page.expect_download() as dl:
+    with page.expect_download(timeout=180000) as dl:
         page.click("#detail a:has-text('probe.json')")
     dst = os.path.join(tmp, "probe_ui.json")
     dl.value.save_as(dst)

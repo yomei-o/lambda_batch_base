@@ -330,7 +330,9 @@ int main()
     runtime.set_read_timeout(3600, 0);  // /next は次のイベントが来るまで返らない
     httplib::Client app("127.0.0.1", port);
     app.set_url_encode(false);  // rawPath / rawQueryString は送られてきたまま（エンコード済み）
-    app.set_keep_alive(true);
+    // keep-alive は使わない。Lambda は呼び出しの合間に止まるので、その間にアプリ側（uvicorn は 5 秒）が
+    // 閉じた接続に次の要求を送って 502 になる。localhost なので毎回つなぐのは安い
+    app.set_keep_alive(false);
 
     while (true) {
         auto next = runtime.Get("/2018-06-01/runtime/invocation/next");

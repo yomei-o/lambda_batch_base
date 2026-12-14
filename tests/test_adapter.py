@@ -62,6 +62,7 @@ class Runtime(http.server.BaseHTTPRequestHandler):
 
 class Echo(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 1   # uvicorn と同じく、使われない接続はすぐ閉じる（keep-alive の使い回しで落ちないか）
 
     def log_message(self, *a):
         pass
@@ -227,6 +228,15 @@ def non_http_event_goes_to_events():
     _, r = invoke({"source": "aws.events", "detail": {"n": 1}})
     check(r["method"] == "POST" and r["path"] == "/events", r)
     check(json.loads(base64.b64decode(r["body_b64"]))["detail"]["n"] == 1, r)
+
+
+@test
+def app_closes_idle_connection():
+    # Lambda は呼び出しの合間に止まる。その間にアプリが接続を閉じても次の呼び出しが通ること
+    for i in range(3):
+        _, r = invoke(v2(path="/idle%d" % i))
+        check(r["statusCode"] == 200 and echo_of(r)["path"] == "/idle%d" % i, r)
+        time.sleep(1.5)
 
 
 @test

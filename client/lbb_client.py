@@ -37,8 +37,16 @@ class Client:
                                      headers={"Content-Type": "application/json"})
         if self.token:
             req.add_header("Authorization", "Bearer " + self.token)
-        with urllib.request.urlopen(req, timeout=self.timeout) as r:
-            res = json.loads(r.read().decode("utf-8") or "{}")
+        for i in range(3):
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                    res = json.loads(r.read().decode("utf-8") or "{}")
+                break
+            except urllib.error.HTTPError as e:
+                # Lambda の 502/503（起動の重なりなど）は少し待ってやり直す
+                if e.code not in (502, 503, 504) or i == 2:
+                    raise ApiError("%s: HTTP %d %s" % (path, e.code, e.read()[:300]))
+                time.sleep(1 + i)
         if need_success and res.get("status") != "success":
             raise ApiError("%s: %s" % (path, res.get("message") or res))
         return res
@@ -166,8 +174,16 @@ class Client:
     def files(self, job_id: str) -> list:
         return self.batch("job_files", job_id=job_id)["files"]
 
-    def file_url(self, job_id: str, path: str) -> str:
-        return self.batch("job_file_url", job_id=job_id, path=path)["url"]
+    def file_url(self, job_id: str, path: str, wait: float = 180) -> str:
+        """結果の URL。ワーカーが書いた結果は約 1 分で S3 に出るので、それまでは待つ"""
+        t0 = time.time()
+        while True:
+            try:
+                return self.batch("job_file_url", job_id=job_id, path=path)["url"]
+            except ApiError as e:
+                if "not yet synced" not in str(e) or time.time() - t0 > wait:
+                    raise
+                time.sleep(5)
 
     def download(self, job_id: str, path: str, dst: str) -> str:
         url = self.file_url(job_id, path)

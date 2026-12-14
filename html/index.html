@@ -220,8 +220,17 @@ async function showJob(id) {
     if (!["SUCCEEDED", "FAILED", "CANCELLED"].includes(st.job.status)) detailTimer = setTimeout(() => { showJob(id); refresh(); }, 3000);
   } catch (e) { $("detail").textContent = e.message; }
 }
+// 結果はワーカーがマウント先に書いてから約 1 分で S3 に出る。それまでは待ってやり直す
 async function dl(id, path) {
-  try { location.href = (await batch("job_file_url", {job_id: id, path})).url; } catch (e) { alert(e.message); }
+  for (let i = 0; i < 30; i++) {
+    try { location.href = (await batch("job_file_url", {job_id: id, path})).url; $("upMsg").textContent = ""; return; }
+    catch (e) {
+      if (!e.message.includes("not yet synced")) { alert(e.message); return; }
+      $("upMsg").textContent = path + ": 結果が S3 に出るのを待っています（約 1 分）…";
+      await new Promise((ok) => setTimeout(ok, 5000));
+    }
+  }
+  alert("結果がまだ S3 に出ていません。少し後でもう一度押してください。");
 }
 
 oauthInit(null, (t) => { token = t; });

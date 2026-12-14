@@ -626,9 +626,9 @@ inline json refresh_job(sql::connection& db, json job)
         if (d.is_object() && d["status"] == "FAILED") {
             nst = "FAILED";
             msg = "batch: " + d.value("statusReason", "");
-        } else if (d.is_object()) {
-            nst = d["status"] == "RUNNING" ? "STARTING" : "SUBMITTED";
-        }
+        } else if (d.is_object() && (d["status"] == "STARTING" || d["status"] == "RUNNING")) {
+            nst = "STARTING";   // コンテナは動き出したが、ワーカーはまだ status.json を書いていない
+        }   // SUBMITTED / PENDING / RUNNABLE のあいだは今のまま（戻さない）
     }
     if (nst != st || msg != job.value("message", "")) {
         set_job_status(db, job["job_id"], nst, msg);

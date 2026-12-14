@@ -132,6 +132,10 @@ cmake -S batch/pano3d -B build-p3d -DCMAKE_BUILD_TYPE=Release && cmake --build b
 python batch/pano3d/make_viewer.py batch/pano3d/pano3d_wasm   # html/pano3d/viewer.html を作り直す
 ```
 
+AWS の `g5.xlarge`（A10G、4 vCPU）で AIST のエントランスホール（54 秒、1920×960）: 全体 36 分
+（切り出し・展開・特徴点 1 分強、対応づけ 3 分、位置合わせ 3 分で 162 か所すべて、深度推定 28 分、点群 → 地図 111 万点）。
+GPU のマシンの起動に別に数分かかります。
+
 `jobs.json` で `"batch": "gpu"` にしてあるので、AWS では `BATCH_JOB_QUEUE_GPU` / `BATCH_JOB_DEFINITION_GPU`
 のキューに出ます（下の「AWS に置くとき」）。
 

@@ -49,7 +49,7 @@ const viewBtn = (id) => `<a class="view" href="${viewerUrl(id)}"><button class="
   LBB.projectApp({
     kind: "pano3d", type: "pano3d", noun: "動画", accept: "video/mp4,.mp4", acceptText: "360° の mp4、正距円筒図法、H.264", optsEl: $("opts"),
     note: "歩きながら撮った 1〜3 分の動画が向いています。地図づくりは AWS Batch の GPU（COLMAP）で、1 本ずつ別の GPU マシンが並行して行います。" +
-          "GPU の起動に数分、1 分の動画でおよそ 20〜40 分かかります。見るのはブラウザだけ（WebAssembly、GPU 不要）です。",
+          "GPU の起動に数分、1 分の動画でおよそ 40 分かかります（ほとんどが細かい点群の深度推定。切ると 10 分ほど）。見るのはブラウザだけ（WebAssembly、GPU 不要）です。",
     params: () => ({vr180: document.querySelector("input[name=kind]:checked").value, dense: $("dense").checked ? "1" : "0",
                     fps: String(+$("fps").value || 3), stride: "4"}),
     rowButtons: (j) => j.status === "SUCCEEDED" ? viewBtn(j.job_id) : "",

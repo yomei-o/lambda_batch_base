@@ -131,6 +131,17 @@ ADMIN_PASSWORD=pw PORT=8000 WORKER_CMD="python batch/python/batch_worker.py --sp
 
 失敗すると `{"status": "fail", "message": ...}`。メッセージも C++ と Python で同じです。
 
+### 会社ごとのフォルダ
+
+ファイルとジョブは **会社** ごとです。会社は `admin_company.html`（会社・メンバー設定、super でログイン）で作り、
+メンバー（メールアドレス）を足すと、そのユーザの `user.company` が会社の guid になります
+（まだいないユーザは、パスワードなし＝OAuth でだけ入れるユーザとして作られる）。
+
+* 同じ会社のメンバーは、誰がアップロードしたファイルもジョブも見られて、解析・ダウンロード・削除ができる
+* どの会社にも入っていないユーザ（会社に登録される前に OAuth で初めて入った人、super の root など）は
+  `not a member of any company` で断る。`config` だけは通り、`company: null` を返す
+* S3 のキーは `uploads/<会社の guid>/<upload_id>/<ファイル名>`
+
 ジョブのフォルダ: `DATA_ROOT/jobs/<job_id>/{job.json, status.json, log.txt, out/, cancel}`。
 アップロードしたファイル: `DATA_ROOT/uploads/<ユーザの hash>/<upload_id>/<ファイル名>`（S3 のキーと同じ）。
 

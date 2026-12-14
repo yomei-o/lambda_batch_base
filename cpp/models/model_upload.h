@@ -60,6 +60,22 @@ namespace upload
       };
       using _traits = sqlpp::make_traits<sqlpp::text, sqlpp::tag::require_insert>;
     };
+    struct Company
+    {
+      struct _alias_t
+      {
+        static constexpr const char _literal[] =  "company";
+        using _name_t = sqlpp::make_char_sequence<sizeof(_literal), _literal>;
+        template<typename T>
+        struct _member_t
+          {
+            T company;
+            T& operator()() { return company; }
+            const T& operator()() const { return company; }
+          };
+      };
+      using _traits = sqlpp::make_traits<sqlpp::text, sqlpp::tag::can_be_null>;
+    };
     struct Filename
     {
       struct _alias_t
@@ -194,6 +210,7 @@ namespace upload
                Upload_::Id,
                Upload_::UploadId,
                Upload_::User,
+               Upload_::Company,
                Upload_::Filename,
                Upload_::S3Key,
                Upload_::Size,

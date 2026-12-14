@@ -30,18 +30,22 @@
 </div>
 
 <div id="main" style="display:none">
-  <p><span id="who"></span> <button id="btnLogout">ログアウト</button> <span id="cfg" class="muted"></span></p>
+  <p><span id="who"></span> <b id="company"></b> <button id="btnLogout">ログアウト</button> <span id="cfg" class="muted"></span></p>
+  <p id="noCompany" style="display:none; color:#c4302b">会社に登録されていません。会社の管理者に、会社・メンバー設定（admin_company）でこのアカウントを追加してもらってください。</p>
 
+  <div id="work">
+  <p class="muted">ファイルとジョブは同じ会社のメンバー全員で共有されます。</p>
   <h2>アップロード</h2>
   <input type="file" id="file"> <button id="btnUpload">アップロード</button> <button id="btnCancelUp" disabled>中止</button>
   <progress id="prog" value="0" max="1"></progress>
   <div id="upMsg" class="muted"></div>
-  <table id="uploads"><thead><tr><th>ファイル</th><th>サイズ</th><th>状態</th><th>日時 (UTC)</th><th></th></tr></thead><tbody></tbody></table>
+  <table id="uploads"><thead><tr><th>ファイル</th><th>サイズ</th><th>アップロードした人</th><th>状態</th><th>日時 (UTC)</th><th></th></tr></thead><tbody></tbody></table>
 
   <h2>ジョブ</h2>
   <div id="submitBox" class="muted">上の一覧からファイルの「解析」を押してください。</div>
-  <table id="jobs"><thead><tr><th>ジョブ</th><th>種類</th><th>状態</th><th>メッセージ</th><th>日時 (UTC)</th><th></th></tr></thead><tbody></tbody></table>
+  <table id="jobs"><thead><tr><th>ジョブ</th><th>種類</th><th>実行した人</th><th>状態</th><th>メッセージ</th><th>日時 (UTC)</th><th></th></tr></thead><tbody></tbody></table>
   <div id="detail"></div>
+  </div>
 </div>
 
 <p class="muted" style="margin-top:40px">
@@ -73,9 +77,12 @@ async function start() {
   try { config = await batch("config"); }
   catch (e) { token = ""; sessionStorage.removeItem("access_token"); $("loginMsg").textContent = e.message; return start(); }
   $("login").style.display = "none"; $("main").style.display = "";
-  $("who").textContent = sessionStorage.getItem("email") || "";
+  $("who").textContent = config.user || sessionStorage.getItem("email") || "";
+  $("company").textContent = config.company ? "（" + config.company.name + "）" : "";
   $("cfg").textContent = "storage=" + config.storage + " runner=" + config.runner + " part=" + fmtSize(config.part_size);
-  refresh();
+  $("noCompany").style.display = config.company ? "none" : "";
+  $("work").style.display = config.company ? "" : "none";
+  if (config.company) refresh();
 }
 
 $("btnLogin").onclick = async () => {
@@ -155,12 +162,12 @@ async function refresh() {
   try {
     const ups = (await batch("upload_list")).uploads;
     $("uploads").tBodies[0].innerHTML = ups.map((u) =>
-      `<tr><td>${esc(u.filename)}</td><td>${fmtSize(u.size)}</td><td>${esc(u.status)}</td><td>${esc(u.created_at)}</td><td>` +
+      `<tr><td>${esc(u.filename)}</td><td>${fmtSize(u.size)}</td><td>${esc(u.user)}</td><td>${esc(u.status)}</td><td>${esc(u.created_at)}</td><td>` +
       (u.status === "done" ? `<button onclick="showSubmit('${u.upload_id}','${esc(u.filename).replace(/'/g, "")}')">解析</button>` +
                              `<button onclick="delUpload('${u.upload_id}')">削除</button>` : "") + `</td></tr>`).join("");
     const jobs = (await batch("job_list")).jobs;
     $("jobs").tBodies[0].innerHTML = jobs.map((j) =>
-      `<tr><td><a href="#" onclick="showJob('${j.job_id}');return false">${j.job_id.slice(0, 8)}</a></td><td>${esc(j.type)}</td>` +
+      `<tr><td><a href="#" onclick="showJob('${j.job_id}');return false">${j.job_id.slice(0, 8)}</a></td><td>${esc(j.type)}</td><td>${esc(j.user)}</td>` +
       `<td class="st-${esc(j.status)}">${esc(j.status)}</td><td>${esc(j.message)}</td><td>${esc(j.created_at)}</td><td>` +
       (["SUCCEEDED", "FAILED", "CANCELLED"].includes(j.status) ? "" : `<button onclick="cancelJob('${j.job_id}')">中止</button>`) +
       `</td></tr>`).join("");

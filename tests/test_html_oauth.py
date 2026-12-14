@@ -76,6 +76,8 @@ def run(kind, port, browser):
     page.wait_for_selector("#main", state="visible", timeout=15000)
     check(page.inner_text("#who") == EMAIL, page.inner_text("#who"))
     check("storage=local" in page.inner_text("#cfg"), page.inner_text("#cfg"))
+    # 会社に入っていない OAuth ユーザにはアップロード画面ではなく案内を出す
+    check(page.is_visible("#noCompany") and not page.is_visible("#work"), "no-company message")
     ctx.close()
     print("  PASS", kind, "index", flush=True)
 

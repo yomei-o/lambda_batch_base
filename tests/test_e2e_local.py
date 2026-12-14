@@ -70,12 +70,48 @@ def expect_fail(fn, want):
     check(False, "should fail with %r" % want)
 
 
-def scenario(base, workdir):
+ROOT_GUID = "0" * 32
+
+
+def make_company(root, name):
+    """admin_company.html と同じ手順で会社（object の folder/company）を作る"""
+    import secrets
+    guid = secrets.token_hex(16)
+    root.call("/api/object/v0/add", {"guid": guid, "parent_guid": ROOT_GUID, "enable": "enabled",
+                                     "type": "folder", "subtype": "company"})
+    root.call("/api/object/v0/update", {"guid": guid, "name": name})
+    return guid
+
+
+def make_user(root, base, name, company):
+    root.call("/api/user/v0/add", {"user": name, "password": "pw-" + name, "type": "user", "company": company})
     c = Client(base)
-    expect_fail(lambda: c.batch("upload_list"), "not logged in")
-    c.login("root", "adminpw")
+    c.login(name, "pw-" + name)
+    return c
+
+
+def scenario(base, workdir):
+    c0 = Client(base)
+    expect_fail(lambda: c0.batch("upload_list"), "not logged in")
+    root = Client(base)
+    root.login("root", "adminpw")
+    # super（root）はどの会社にも入っていない → 設定は見られるがアップロードはできない
+    rc = root.config()
+    check(rc["company"] is None and rc["user"] == "root", rc)
+    expect_fail(lambda: root.batch("upload_create", filename="a.bin", size=1), "not a member of any company")
+    expect_fail(lambda: root.batch("upload_list"), "not a member of any company")
+
+    ca = make_company(root, "会社A")
+    cb = make_company(root, "会社B")
+    c = make_user(root, base, "alice", ca)       # 会社A
+    bob = make_user(root, base, "bob", ca)       # 会社A
+    carol = make_user(root, base, "carol", cb)   # 会社B
+    nobody = make_user(root, base, "dave", "no-such-company")
+    expect_fail(lambda: nobody.batch("upload_list"), "not a member of any company")
+
     cfg = c.config()
     check(cfg["storage"] == "local" and cfg["runner"] == "local", cfg)
+    check(cfg["company"] == {"id": ca, "name": "会社A"}, cfg)
     check("probe" in cfg["types"], cfg)
 
     # 3 パートにまたがるファイル（パートは 5 MiB）
@@ -86,7 +122,8 @@ def scenario(base, workdir):
     seen = []
     up = c.upload(src, filename="テスト 動画.mp4", progress=lambda a, b: seen.append(a))
     check(up["status"] == "done" and up["size"] == len(data), up)
-    check(up["key"].endswith("/" + "_" * 16 + ".mp4"), up["key"])
+    check(up["key"].startswith("uploads/%s/%s/" % (ca, up["upload_id"])), up["key"])
+    check(up["key"].endswith("/" + "_" * 16 + ".mp4") and up["user"] == "alice", up)
     check(seen and seen[-1] == len(data), seen)
     check(any(u["upload_id"] == up["upload_id"] for u in c.uploads()), "upload_list")
 
@@ -100,6 +137,18 @@ def scenario(base, workdir):
     with open(dst, encoding="utf-8") as f:
         pr = json.load(f)
     check(pr["sha256"] == hashlib.sha256(data).hexdigest() and pr["size"] == len(data), pr)
+
+    # 同じ会社の bob は全部見られて使える、別の会社の carol には見えない
+    check([u["upload_id"] for u in bob.uploads()] == [up["upload_id"]], "bob uploads")
+    check([x["job_id"] for x in bob.jobs()] == [j], "bob jobs")
+    check(bob.status(j)["job"]["user"] == "alice", "job user")
+    check(bob.files(j)[0]["path"] == "probe.json", "bob files")
+    check(bob.file_url(j, "probe.json"), "bob url")
+    check(carol.uploads() == [] and carol.jobs() == [], "carol sees nothing")
+    expect_fail(lambda: carol.status(j), "no such job")
+    expect_fail(lambda: carol.file_url(j, "probe.json"), "no such job")
+    expect_fail(lambda: carol.submit(up["upload_id"], "probe"), "upload is not complete")
+    expect_fail(lambda: carol.batch("upload_delete", upload_id=up["upload_id"]), "no such upload")
 
     # 引数チェック
     uid = up["upload_id"]
@@ -124,7 +173,7 @@ def scenario(base, workdir):
     cr = c.batch("upload_create", filename="x.bin", size=10)
     c.batch("upload_abort", upload_id=cr["upload_id"])
     expect_fail(lambda: c.batch("upload_abort", upload_id=cr["upload_id"]), "not in progress")
-    c.batch("upload_delete", upload_id=uid)
+    bob.batch("upload_delete", upload_id=uid)   # 同じ会社なら他人のファイルも消せる
     check(all(u["upload_id"] != uid for u in c.uploads()), "deleted")
     expect_fail(lambda: c.submit(uid, "probe"), "upload is not complete")
 

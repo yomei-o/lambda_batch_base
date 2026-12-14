@@ -29,6 +29,9 @@
 //   /api/batch/v0/job_cancel         {job_id}
 //   /api/batch/v0/job_files          {job_id} → {files:[{path,size}]}
 //   /api/batch/v0/job_file_url       {job_id, path} → {url}
+// ファイルとジョブは会社（user.company が指す object の folder/company）ごと。同じ会社のメンバーは
+// 全部見られて、解析も削除もできる。どの会社にも入っていないユーザは "not a member of any company"。
+// S3 のキーは uploads/<会社の guid>/<upload_id>/<ファイル名>。
 // ローカル保存モードだけ（トークン付き、Bearer なし）:
 //   PUT /api/batch/v0/local/part?t=...   GET /api/batch/v0/local/file?t=...
 //
@@ -54,6 +57,7 @@
 #include "database.h"
 #include "lambda_server.h"
 #include "model_job.h"
+#include "model_object.h"
 #include "model_upload.h"
 #include "testsv_api_user.h"
 
@@ -97,7 +101,6 @@ inline const json& jobs_spec()
     return spec;
 }
 
-inline std::string user_hash(const std::string& us) { return app::sha256_hex(us).substr(0, 16); }
 
 // ---- DB ----
 inline void create_tables(sql::connection& db)
@@ -108,19 +111,27 @@ inline void create_tables(sql::connection& db)
     const char* id = "id INTEGER PRIMARY KEY AUTOINCREMENT";
 #endif
     db.execute(std::string("CREATE TABLE IF NOT EXISTS upload (") + id +
-               ", upload_id TEXT NOT NULL, user TEXT NOT NULL, filename TEXT NOT NULL, s3key TEXT NOT NULL,"
+               ", upload_id TEXT NOT NULL, user TEXT NOT NULL, company TEXT, filename TEXT NOT NULL, s3key TEXT NOT NULL,"
                " size BIGINT NOT NULL, part_size BIGINT NOT NULL, mpu_id TEXT, status TEXT NOT NULL,"
                " created_at TEXT NOT NULL, updated_at TEXT NOT NULL)");
     db.execute(std::string("CREATE TABLE IF NOT EXISTS job (") + id +
-               ", job_id TEXT NOT NULL, user TEXT NOT NULL, upload_id TEXT NOT NULL, type TEXT NOT NULL,"
+               ", job_id TEXT NOT NULL, user TEXT NOT NULL, company TEXT, upload_id TEXT NOT NULL, type TEXT NOT NULL,"
                " params TEXT, status TEXT NOT NULL, message TEXT, runner_id TEXT,"
                " created_at TEXT NOT NULL, updated_at TEXT NOT NULL)");
+    // company 列が無かったころの表には足す（あればエラーになるので無視）
+    for (const char* t : {"upload", "job"}) {
+        try {
+            db.execute(std::string("ALTER TABLE ") + t + " ADD COLUMN company TEXT");
+        } catch (...) {
+        }
+    }
 }
 
 template <typename Row>
 inline json upload_json(const Row& r)
 {
     return {{"upload_id", std::string(r.uploadId)}, {"filename", std::string(r.filename)},
+            {"user", std::string(r.user)},
             {"key", std::string(r.s3Key)},          {"size", (long long)r.size},
             {"part_size", (long long)r.partSize},   {"status", std::string(r.status)},
             {"created_at", std::string(r.createdAt)}, {"updated_at", std::string(r.updatedAt)}};
@@ -135,16 +146,17 @@ inline json job_json(const Row& r)
     } catch (...) {
     }
     return {{"job_id", std::string(r.jobId)},     {"upload_id", std::string(r.uploadId)},
+            {"user", std::string(r.user)},
             {"type", std::string(r.type)},         {"params", params},
             {"status", std::string(r.status)},     {"message", std::string(r.message)},
             {"runner_id", std::string(r.runnerId)}, {"created_at", std::string(r.createdAt)},
             {"updated_at", std::string(r.updatedAt)}};
 }
 
-inline json find_upload(sql::connection& db, const std::string& us, const std::string& upload_id)
+inline json find_upload(sql::connection& db, const std::string& co, const std::string& upload_id)
 {
     const auto tab = test::upload::Upload{};
-    for (const auto& r : db(select(all_of(tab)).from(tab).where(tab.uploadId == upload_id and tab.user == us))) {
+    for (const auto& r : db(select(all_of(tab)).from(tab).where(tab.uploadId == upload_id and tab.company == co))) {
         json j = upload_json(r);
         j["mpu_id"] = std::string(r.mpuId);
         return j;
@@ -152,10 +164,10 @@ inline json find_upload(sql::connection& db, const std::string& us, const std::s
     return nullptr;
 }
 
-inline json find_job(sql::connection& db, const std::string& us, const std::string& job_id)
+inline json find_job(sql::connection& db, const std::string& co, const std::string& job_id)
 {
     const auto tab = test::job::Job{};
-    for (const auto& r : db(select(all_of(tab)).from(tab).where(tab.jobId == job_id and tab.user == us)))
+    for (const auto& r : db(select(all_of(tab)).from(tab).where(tab.jobId == job_id and tab.company == co)))
         return job_json(r);
     return nullptr;
 }
@@ -177,11 +189,37 @@ inline void set_job_status(sql::connection& db, const std::string& job_id, const
 // ---- 共通 ----
 inline json fail(const std::string& msg) { return {{"status", "fail"}, {"message", msg}}; }
 
-inline std::string login_user(sql::connection& db, const std::string& auth)
+// 呼び出し元のユーザと会社。err が空でなければそれを返して断る
+struct Who {
+    std::string user, company, company_name, err;
+};
+
+// 会社 = object の folder/company（admin_company.html で作るもの）。名前も返す
+inline bool find_company(sql::connection& db, const std::string& guid, std::string& name)
 {
+    if (guid.empty()) return false;
+    const auto tab = test::object::Object{};
+    for (const auto& r : db(select(tab.name).from(tab).where(tab.guid == guid and tab.type == "folder" and
+                                                              tab.subtype == "company" and tab.enable == "enabled"))) {
+        name = r.name.is_null() ? "" : std::string(r.name);
+        return true;
+    }
+    return false;
+}
+
+inline Who who(sql::connection& db, const std::string& auth, bool need_company = true)
+{
+    Who w;
     json u = user::get_sessioned_user(db, auth);
-    if (!u.is_object()) return "";
-    return u.value("user", "");
+    if (!u.is_object() || u.value("user", "").empty()) {
+        w.err = "not logged in";
+        return w;
+    }
+    w.user = u["user"];
+    std::string c = u.contains("company") && u["company"].is_string() ? u["company"].get<std::string>() : "";
+    if (find_company(db, c, w.company_name)) w.company = c;
+    else if (need_company) w.err = "not a member of any company";
+    return w;
 }
 
 inline bool get_id(const json& p, const char* name, std::string& out)
@@ -213,7 +251,8 @@ inline fs::path job_dir(const std::string& job_id) { return data_root() / "jobs"
 inline json api_config(json& p, std::string auth)
 {
     sql::connection& db = get_sql_connection();
-    if (login_user(db, auth).empty()) return fail("not logged in");
+    Who w = who(db, auth, false);
+    if (!w.err.empty()) return fail(w.err);
     json types = json::object();
     for (auto& el : jobs_spec()["types"].items()) {
         json params = json::object();
@@ -227,6 +266,8 @@ inline json api_config(json& p, std::string auth)
             {"storage", storage()},
             {"runner", runner()},
             {"part_size", default_part_size()},
+            {"user", w.user},
+            {"company", w.company.empty() ? json(nullptr) : json{{"id", w.company}, {"name", w.company_name}}},
             {"types", types}};
 }
 
@@ -234,8 +275,9 @@ inline json api_config(json& p, std::string auth)
 inline json api_upload_create(json& p, std::string auth)
 {
     sql::connection& db = get_sql_connection();
-    std::string us = login_user(db, auth);
-    if (us.empty()) return fail("not logged in");
+    Who w = who(db, auth);
+    if (!w.err.empty()) return fail(w.err);
+    const std::string &us = w.user, &co = w.company;
     if (!p.is_object() || !p.contains("filename") || !p["filename"].is_string()) return fail("filename is required");
     if (!p.contains("size") || !p["size"].is_number_integer()) return fail("size is required");
     std::string filename = p["filename"].get<std::string>();
@@ -248,7 +290,7 @@ inline json api_upload_create(json& p, std::string auth)
     int count = (int)((size + ps - 1) / ps);
 
     std::string upload_id = app::random_hex(16);
-    std::string key = "uploads/" + user_hash(us) + "/" + upload_id + "/" + app::safe_filename(filename);
+    std::string key = "uploads/" + co + "/" + upload_id + "/" + app::safe_filename(filename);
     std::string mpu;
     if (is_s3()) {
         std::string err;
@@ -261,7 +303,7 @@ inline json api_upload_create(json& p, std::string auth)
     }
     const auto tab = test::upload::Upload{};
     std::string now = app::now_str();
-    db(insert_into(tab).set(tab.uploadId = upload_id, tab.user = us, tab.filename = filename, tab.s3Key = key,
+    db(insert_into(tab).set(tab.uploadId = upload_id, tab.user = us, tab.company = co, tab.filename = filename, tab.s3Key = key,
                             tab.size = size, tab.partSize = ps, tab.mpuId = mpu, tab.status = "uploading",
                             tab.createdAt = now, tab.updatedAt = now));
     return {{"status", "success"}, {"upload_id", upload_id}, {"key", key}, {"part_size", ps}, {"part_count", count}};
@@ -270,11 +312,12 @@ inline json api_upload_create(json& p, std::string auth)
 inline json api_upload_urls(json& p, std::string auth, const httplib::Request& req)
 {
     sql::connection& db = get_sql_connection();
-    std::string us = login_user(db, auth);
-    if (us.empty()) return fail("not logged in");
+    Who w = who(db, auth);
+    if (!w.err.empty()) return fail(w.err);
+    const std::string &us = w.user, &co = w.company;
     std::string upload_id;
     if (!get_id(p, "upload_id", upload_id)) return fail("upload_id is required");
-    json up = find_upload(db, us, upload_id);
+    json up = find_upload(db, co, upload_id);
     if (up.is_null()) return fail("no such upload");
     if (up["status"] != "uploading") return fail("upload is not in progress");
     long long size = up["size"], ps = up["part_size"];
@@ -300,11 +343,12 @@ inline json api_upload_urls(json& p, std::string auth, const httplib::Request& r
 inline json api_upload_complete(json& p, std::string auth)
 {
     sql::connection& db = get_sql_connection();
-    std::string us = login_user(db, auth);
-    if (us.empty()) return fail("not logged in");
+    Who w = who(db, auth);
+    if (!w.err.empty()) return fail(w.err);
+    const std::string &us = w.user, &co = w.company;
     std::string upload_id;
     if (!get_id(p, "upload_id", upload_id)) return fail("upload_id is required");
-    json up = find_upload(db, us, upload_id);
+    json up = find_upload(db, co, upload_id);
     if (up.is_null()) return fail("no such upload");
     if (up["status"] != "uploading") return fail("upload is not in progress");
     long long size = up["size"], ps = up["part_size"];
@@ -365,7 +409,7 @@ inline json api_upload_complete(json& p, std::string auth)
     }
     set_upload_status(db, upload_id, "done");
     json res = {{"status", "success"}};
-    res["upload"] = find_upload(db, us, upload_id);
+    res["upload"] = find_upload(db, co, upload_id);
     res["upload"].erase("mpu_id");
     return res;
 }
@@ -373,11 +417,12 @@ inline json api_upload_complete(json& p, std::string auth)
 inline json api_upload_abort(json& p, std::string auth)
 {
     sql::connection& db = get_sql_connection();
-    std::string us = login_user(db, auth);
-    if (us.empty()) return fail("not logged in");
+    Who w = who(db, auth);
+    if (!w.err.empty()) return fail(w.err);
+    const std::string &us = w.user, &co = w.company;
     std::string upload_id;
     if (!get_id(p, "upload_id", upload_id)) return fail("upload_id is required");
-    json up = find_upload(db, us, upload_id);
+    json up = find_upload(db, co, upload_id);
     if (up.is_null()) return fail("no such upload");
     if (up["status"] != "uploading") return fail("upload is not in progress");
     if (is_s3()) {
@@ -394,13 +439,14 @@ inline json api_upload_abort(json& p, std::string auth)
 inline json api_upload_list(json& p, std::string auth)
 {
     sql::connection& db = get_sql_connection();
-    std::string us = login_user(db, auth);
-    if (us.empty()) return fail("not logged in");
+    Who w = who(db, auth);
+    if (!w.err.empty()) return fail(w.err);
+    const std::string &us = w.user, &co = w.company;
     int skip, limit;
     skip_limit(p, skip, limit);
     const auto tab = test::upload::Upload{};
     json list = json::array();
-    for (const auto& r : db(select(all_of(tab)).from(tab).where(tab.user == us and tab.status != "deleted")
+    for (const auto& r : db(select(all_of(tab)).from(tab).where(tab.company == co and tab.status != "deleted")
                                 .order_by(tab.id.desc()).offset((size_t)skip).limit((size_t)limit)))
         list.push_back(upload_json(r));
     return {{"status", "success"}, {"uploads", list}};
@@ -409,11 +455,12 @@ inline json api_upload_list(json& p, std::string auth)
 inline json api_upload_delete(json& p, std::string auth)
 {
     sql::connection& db = get_sql_connection();
-    std::string us = login_user(db, auth);
-    if (us.empty()) return fail("not logged in");
+    Who w = who(db, auth);
+    if (!w.err.empty()) return fail(w.err);
+    const std::string &us = w.user, &co = w.company;
     std::string upload_id;
     if (!get_id(p, "upload_id", upload_id)) return fail("upload_id is required");
-    json up = find_upload(db, us, upload_id);
+    json up = find_upload(db, co, upload_id);
     if (up.is_null() || up["status"] == "deleted") return fail("no such upload");
     if (up["status"] == "uploading") return fail("abort the upload first");
     if (is_s3()) {
@@ -492,11 +539,12 @@ inline bool start_local_worker(const std::string& job_id, std::string& err)
 inline json api_job_submit(json& p, std::string auth)
 {
     sql::connection& db = get_sql_connection();
-    std::string us = login_user(db, auth);
-    if (us.empty()) return fail("not logged in");
+    Who w = who(db, auth);
+    if (!w.err.empty()) return fail(w.err);
+    const std::string &us = w.user, &co = w.company;
     std::string upload_id;
     if (!get_id(p, "upload_id", upload_id)) return fail("upload_id is required");
-    json up = find_upload(db, us, upload_id);
+    json up = find_upload(db, co, upload_id);
     if (up.is_null() || up["status"] != "done") return fail("upload is not complete");
     std::string type = p.is_object() ? p.value("type", "") : "";
     const json& types = jobs_spec()["types"];
@@ -526,11 +574,11 @@ inline json api_job_submit(json& p, std::string auth)
     std::string now = app::now_str();
     json job = {{"job_id", job_id},           {"type", type},          {"params", params},
                 {"input", up["key"]},         {"input_size", up["size"]}, {"filename", up["filename"]},
-                {"user_hash", user_hash(us)}, {"created_at", now}};
+                {"user", us}, {"company", co}, {"created_at", now}};
     if (!app::write_file(job_dir(job_id) / "job.json", job.dump(2))) return fail("cannot write job.json");
 
     const auto tab = test::job::Job{};
-    db(insert_into(tab).set(tab.jobId = job_id, tab.user = us, tab.uploadId = upload_id, tab.type = type,
+    db(insert_into(tab).set(tab.jobId = job_id, tab.user = us, tab.company = co, tab.uploadId = upload_id, tab.type = type,
                             tab.params = params.dump(), tab.status = "SUBMITTED", tab.message = "",
                             tab.runnerId = "", tab.createdAt = now, tab.updatedAt = now));
 
@@ -593,13 +641,14 @@ inline json refresh_job(sql::connection& db, json job)
 inline json api_job_list(json& p, std::string auth)
 {
     sql::connection& db = get_sql_connection();
-    std::string us = login_user(db, auth);
-    if (us.empty()) return fail("not logged in");
+    Who w = who(db, auth);
+    if (!w.err.empty()) return fail(w.err);
+    const std::string &us = w.user, &co = w.company;
     int skip, limit;
     skip_limit(p, skip, limit);
     const auto tab = test::job::Job{};
     std::vector<json> jobs;
-    for (const auto& r : db(select(all_of(tab)).from(tab).where(tab.user == us)
+    for (const auto& r : db(select(all_of(tab)).from(tab).where(tab.company == co)
                                 .order_by(tab.id.desc()).offset((size_t)skip).limit((size_t)limit)))
         jobs.push_back(job_json(r));
     json list = json::array();
@@ -610,11 +659,12 @@ inline json api_job_list(json& p, std::string auth)
 inline json api_job_status(json& p, std::string auth)
 {
     sql::connection& db = get_sql_connection();
-    std::string us = login_user(db, auth);
-    if (us.empty()) return fail("not logged in");
+    Who w = who(db, auth);
+    if (!w.err.empty()) return fail(w.err);
+    const std::string &us = w.user, &co = w.company;
     std::string job_id;
     if (!get_id(p, "job_id", job_id)) return fail("job_id is required");
-    json job = find_job(db, us, job_id);
+    json job = find_job(db, co, job_id);
     if (job.is_null()) return fail("no such job");
     job = refresh_job(db, job);
     json st = app::read_json_file(job_dir(job_id) / "status.json");
@@ -627,11 +677,12 @@ inline json api_job_status(json& p, std::string auth)
 inline json api_job_cancel(json& p, std::string auth)
 {
     sql::connection& db = get_sql_connection();
-    std::string us = login_user(db, auth);
-    if (us.empty()) return fail("not logged in");
+    Who w = who(db, auth);
+    if (!w.err.empty()) return fail(w.err);
+    const std::string &us = w.user, &co = w.company;
     std::string job_id;
     if (!get_id(p, "job_id", job_id)) return fail("job_id is required");
-    json job = find_job(db, us, job_id);
+    json job = find_job(db, co, job_id);
     if (job.is_null()) return fail("no such job");
     if (is_terminal(job["status"])) return fail("job has already finished");
     app::write_file(job_dir(job_id) / "cancel", app::now_str());
@@ -646,11 +697,12 @@ inline json api_job_cancel(json& p, std::string auth)
 inline json api_job_files(json& p, std::string auth)
 {
     sql::connection& db = get_sql_connection();
-    std::string us = login_user(db, auth);
-    if (us.empty()) return fail("not logged in");
+    Who w = who(db, auth);
+    if (!w.err.empty()) return fail(w.err);
+    const std::string &us = w.user, &co = w.company;
     std::string job_id;
     if (!get_id(p, "job_id", job_id)) return fail("job_id is required");
-    if (find_job(db, us, job_id).is_null()) return fail("no such job");
+    if (find_job(db, co, job_id).is_null()) return fail("no such job");
     fs::path out = job_dir(job_id) / "out";
     json files = json::array();
     std::error_code ec;
@@ -672,11 +724,12 @@ inline json api_job_files(json& p, std::string auth)
 inline json api_job_file_url(json& p, std::string auth, const httplib::Request& req)
 {
     sql::connection& db = get_sql_connection();
-    std::string us = login_user(db, auth);
-    if (us.empty()) return fail("not logged in");
+    Who w = who(db, auth);
+    if (!w.err.empty()) return fail(w.err);
+    const std::string &us = w.user, &co = w.company;
     std::string job_id;
     if (!get_id(p, "job_id", job_id)) return fail("job_id is required");
-    if (find_job(db, us, job_id).is_null()) return fail("no such job");
+    if (find_job(db, co, job_id).is_null()) return fail("no such job");
     std::string path = p.value("path", "");
     if (!app::safe_rel_path(path)) return fail("bad path");
     std::string key = "jobs/" + job_id + "/out/" + path;

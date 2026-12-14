@@ -2,6 +2,7 @@ CREATE TABLE upload (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     upload_id TEXT NOT NULL,
     user TEXT NOT NULL,
+    company TEXT,
     filename TEXT NOT NULL,
     s3key TEXT NOT NULL,
     size BIGINT NOT NULL,

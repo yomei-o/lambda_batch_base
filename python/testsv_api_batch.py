@@ -1,6 +1,7 @@
 """大きなファイルのアップロードと解析ジョブ（AWS Batch）。C++ 版は cpp/main/testsv_api_batch.h（説明もそちら）。
 
 両方とも同じ API・同じ fail message・同じ DATA_ROOT の置き方。片方だけ直さないこと。
+ファイルとジョブは会社（user.company が指す object の folder/company）ごとに共有する。
 """
 import json
 import os
@@ -16,6 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Res
 import app_common as app
 import aws_client as awsc
 import model_batch
+import model_object
 from database import SessionLocal, engine
 from testsv_api_user import get_user_from_session
 
@@ -29,6 +31,19 @@ U = model_batch.Upload
 J = model_batch.Job
 
 model_batch.Base.metadata.create_all(bind=engine, tables=[U.__table__, J.__table__])
+
+
+def _add_company_column():
+    """company 列が無かったころの表には足す（C++ 版と同じ）"""
+    from sqlalchemy import inspect, text
+    insp = inspect(engine)
+    for t in ("upload", "job"):
+        if "company" not in [c["name"] for c in insp.get_columns(t)]:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE %s ADD COLUMN company TEXT" % t))
+
+
+_add_company_column()
 
 
 # ---- 設定 ----
@@ -76,10 +91,6 @@ def jobs_spec():
     return _SPEC
 
 
-def user_hash(us):
-    return app.sha256_hex(us)[:16]
-
-
 def parts_dir(upload_id):
     return os.path.join(data_root(), ".parts", upload_id)
 
@@ -90,7 +101,7 @@ def job_dir(job_id):
 
 # ---- 行 → JSON ----
 def upload_json(r):
-    return {"upload_id": r.upload_id, "filename": r.filename, "key": r.s3key, "size": r.size,
+    return {"upload_id": r.upload_id, "filename": r.filename, "user": r.user, "key": r.s3key, "size": r.size,
             "part_size": r.part_size, "status": r.status, "created_at": r.created_at, "updated_at": r.updated_at}
 
 
@@ -99,7 +110,7 @@ def job_json(r):
         params = json.loads(r.params or "{}")
     except Exception:
         params = {}
-    return {"job_id": r.job_id, "upload_id": r.upload_id, "type": r.type, "params": params,
+    return {"job_id": r.job_id, "upload_id": r.upload_id, "user": r.user, "type": r.type, "params": params,
             "status": r.status, "message": r.message or "", "runner_id": r.runner_id or "",
             "created_at": r.created_at, "updated_at": r.updated_at}
 
@@ -108,9 +119,34 @@ def fail(msg):
     return {"status": "fail", "message": msg}
 
 
-def login_user(db, auth) -> str:
+class Who:
+    def __init__(self):
+        self.user = self.company = self.company_name = self.err = ""
+
+
+def find_company(db, guid):
+    """会社 = object の folder/company（admin_company.html で作るもの）。名前を返す。無ければ None"""
+    if not guid:
+        return None
+    O = model_object.Object
+    r = (db.query(O.name).filter(O.guid == guid, O.type == "folder", O.subtype == "company",
+                                 O.enable == "enabled").first())
+    return None if r is None else (r.name or "")
+
+
+def who(db, auth, need_company=True) -> Who:
+    w = Who()
     u = get_user_from_session(db, auth) if auth else None
-    return u.user if u is not None else ""
+    if u is None or not u.user:
+        w.err = "not logged in"
+        return w
+    w.user = u.user
+    name = find_company(db, u.company or "")
+    if name is not None:
+        w.company, w.company_name = u.company, name
+    elif need_company:
+        w.err = "not a member of any company"
+    return w
 
 
 _ID_RE = re.compile(r"^[0-9a-fA-F]{32}$")
@@ -139,12 +175,12 @@ def skip_limit(p):
     return skip, limit
 
 
-def find_upload(db, us, upload_id):
-    return db.query(U).filter(U.upload_id == upload_id, U.user == us).first()
+def find_upload(db, co, upload_id):
+    return db.query(U).filter(U.upload_id == upload_id, U.company == co).first()
 
 
-def find_job(db, us, job_id):
-    return db.query(J).filter(J.job_id == job_id, J.user == us).first()
+def find_job(db, co, job_id):
+    return db.query(J).filter(J.job_id == job_id, J.company == co).first()
 
 
 def touch(row, **kw):
@@ -155,21 +191,24 @@ def touch(row, **kw):
 
 # ---- API ----
 def api_config(db, p, auth, req):
-    if not login_user(db, auth):
-        return fail("not logged in")
+    w = who(db, auth, False)
+    if w.err:
+        return fail(w.err)
     types = {}
     for name, t in jobs_spec()["types"].items():
         params = {k: {"default": v.get("default", ""), "title": v.get("title", k)}
                   for k, v in (t.get("params") or {}).items()}
         types[name] = {"title": t.get("title", name), "params": params}
     return {"status": "success", "storage": storage(), "runner": runner(),
-            "part_size": default_part_size(), "types": types}
+            "part_size": default_part_size(), "user": w.user,
+            "company": {"id": w.company, "name": w.company_name} if w.company else None, "types": types}
 
 
 def api_upload_create(db, p, auth, req):
-    us = login_user(db, auth)
-    if not us:
-        return fail("not logged in")
+    w = who(db, auth)
+    if w.err:
+        return fail(w.err)
+    us, co = w.user, w.company
     if not isinstance(p.get("filename"), str):
         return fail("filename is required")
     if not is_int(p.get("size")):
@@ -184,7 +223,7 @@ def api_upload_create(db, p, auth, req):
         ps = ((size + MAX_PARTS - 1) // MAX_PARTS + MiB - 1) // MiB * MiB
     count = (size + ps - 1) // ps
     upload_id = app.random_hex(16)
-    key = "uploads/%s/%s/%s" % (user_hash(us), upload_id, app.safe_filename(filename))
+    key = "uploads/%s/%s/%s" % (co, upload_id, app.safe_filename(filename))
     if is_s3():
         mpu, err = awsc.s3_create_multipart(key)
         if not mpu:
@@ -193,20 +232,21 @@ def api_upload_create(db, p, auth, req):
         os.makedirs(parts_dir(upload_id), exist_ok=True)
         mpu = "local"
     now = app.now_str()
-    db.add(U(upload_id=upload_id, user=us, filename=filename, s3key=key, size=size, part_size=ps,
+    db.add(U(upload_id=upload_id, user=us, company=co, filename=filename, s3key=key, size=size, part_size=ps,
              mpu_id=mpu, status="uploading", created_at=now, updated_at=now))
     db.commit()
     return {"status": "success", "upload_id": upload_id, "key": key, "part_size": ps, "part_count": count}
 
 
 def api_upload_urls(db, p, auth, req):
-    us = login_user(db, auth)
-    if not us:
-        return fail("not logged in")
+    w = who(db, auth)
+    if w.err:
+        return fail(w.err)
+    us, co = w.user, w.company
     upload_id = get_id(p, "upload_id")
     if not upload_id:
         return fail("upload_id is required")
-    up = find_upload(db, us, upload_id)
+    up = find_upload(db, co, upload_id)
     if up is None:
         return fail("no such upload")
     if up.status != "uploading":
@@ -233,13 +273,14 @@ def api_upload_urls(db, p, auth, req):
 
 
 def api_upload_complete(db, p, auth, req):
-    us = login_user(db, auth)
-    if not us:
-        return fail("not logged in")
+    w = who(db, auth)
+    if w.err:
+        return fail(w.err)
+    us, co = w.user, w.company
     upload_id = get_id(p, "upload_id")
     if not upload_id:
         return fail("upload_id is required")
-    up = find_upload(db, us, upload_id)
+    up = find_upload(db, co, upload_id)
     if up is None:
         return fail("no such upload")
     if up.status != "uploading":
@@ -298,13 +339,14 @@ def api_upload_complete(db, p, auth, req):
 
 
 def api_upload_abort(db, p, auth, req):
-    us = login_user(db, auth)
-    if not us:
-        return fail("not logged in")
+    w = who(db, auth)
+    if w.err:
+        return fail(w.err)
+    us, co = w.user, w.company
     upload_id = get_id(p, "upload_id")
     if not upload_id:
         return fail("upload_id is required")
-    up = find_upload(db, us, upload_id)
+    up = find_upload(db, co, upload_id)
     if up is None:
         return fail("no such upload")
     if up.status != "uploading":
@@ -322,23 +364,25 @@ def api_upload_abort(db, p, auth, req):
 
 
 def api_upload_list(db, p, auth, req):
-    us = login_user(db, auth)
-    if not us:
-        return fail("not logged in")
+    w = who(db, auth)
+    if w.err:
+        return fail(w.err)
+    us, co = w.user, w.company
     skip, limit = skip_limit(p)
-    rows = (db.query(U).filter(U.user == us, U.status != "deleted").order_by(U.id.desc())
+    rows = (db.query(U).filter(U.company == co, U.status != "deleted").order_by(U.id.desc())
             .offset(skip).limit(limit).all())
     return {"status": "success", "uploads": [upload_json(r) for r in rows]}
 
 
 def api_upload_delete(db, p, auth, req):
-    us = login_user(db, auth)
-    if not us:
-        return fail("not logged in")
+    w = who(db, auth)
+    if w.err:
+        return fail(w.err)
+    us, co = w.user, w.company
     upload_id = get_id(p, "upload_id")
     if not upload_id:
         return fail("upload_id is required")
-    up = find_upload(db, us, upload_id)
+    up = find_upload(db, co, upload_id)
     if up is None or up.status == "deleted":
         return fail("no such upload")
     if up.status == "uploading":
@@ -376,13 +420,14 @@ def start_local_worker(job_id):
 
 
 def api_job_submit(db, p, auth, req):
-    us = login_user(db, auth)
-    if not us:
-        return fail("not logged in")
+    w = who(db, auth)
+    if w.err:
+        return fail(w.err)
+    us, co = w.user, w.company
     upload_id = get_id(p, "upload_id")
     if not upload_id:
         return fail("upload_id is required")
-    up = find_upload(db, us, upload_id)
+    up = find_upload(db, co, upload_id)
     if up is None or up.status != "done":
         return fail("upload is not complete")
     typ = p.get("type") if isinstance(p.get("type"), str) else ""
@@ -414,11 +459,11 @@ def api_job_submit(db, p, auth, req):
     job_id = app.random_hex(16)
     now = app.now_str()
     job = {"job_id": job_id, "type": typ, "params": params, "input": up.s3key, "input_size": up.size,
-           "filename": up.filename, "user_hash": user_hash(us), "created_at": now}
+           "filename": up.filename, "user": us, "company": co, "created_at": now}
     if not app.write_file(os.path.join(job_dir(job_id), "job.json"),
                           json.dumps(job, ensure_ascii=False, indent=2, sort_keys=True)):
         return fail("cannot write job.json")
-    row = J(job_id=job_id, user=us, upload_id=upload_id, type=typ,
+    row = J(job_id=job_id, user=us, company=co, upload_id=upload_id, type=typ,
             params=json.dumps(params, separators=(",", ":"), sort_keys=True), status="SUBMITTED",
             message="", runner_id="", created_at=now, updated_at=now)
     db.add(row)
@@ -464,22 +509,24 @@ def refresh_job(db, row):
 
 
 def api_job_list(db, p, auth, req):
-    us = login_user(db, auth)
-    if not us:
-        return fail("not logged in")
+    w = who(db, auth)
+    if w.err:
+        return fail(w.err)
+    us, co = w.user, w.company
     skip, limit = skip_limit(p)
-    rows = db.query(J).filter(J.user == us).order_by(J.id.desc()).offset(skip).limit(limit).all()
+    rows = db.query(J).filter(J.company == co).order_by(J.id.desc()).offset(skip).limit(limit).all()
     return {"status": "success", "jobs": [job_json(refresh_job(db, r)) for r in rows]}
 
 
 def api_job_status(db, p, auth, req):
-    us = login_user(db, auth)
-    if not us:
-        return fail("not logged in")
+    w = who(db, auth)
+    if w.err:
+        return fail(w.err)
+    us, co = w.user, w.company
     job_id = get_id(p, "job_id")
     if not job_id:
         return fail("job_id is required")
-    row = find_job(db, us, job_id)
+    row = find_job(db, co, job_id)
     if row is None:
         return fail("no such job")
     row = refresh_job(db, row)
@@ -489,13 +536,14 @@ def api_job_status(db, p, auth, req):
 
 
 def api_job_cancel(db, p, auth, req):
-    us = login_user(db, auth)
-    if not us:
-        return fail("not logged in")
+    w = who(db, auth)
+    if w.err:
+        return fail(w.err)
+    us, co = w.user, w.company
     job_id = get_id(p, "job_id")
     if not job_id:
         return fail("job_id is required")
-    row = find_job(db, us, job_id)
+    row = find_job(db, co, job_id)
     if row is None:
         return fail("no such job")
     if row.status in TERMINAL:
@@ -509,13 +557,14 @@ def api_job_cancel(db, p, auth, req):
 
 
 def api_job_files(db, p, auth, req):
-    us = login_user(db, auth)
-    if not us:
-        return fail("not logged in")
+    w = who(db, auth)
+    if w.err:
+        return fail(w.err)
+    us, co = w.user, w.company
     job_id = get_id(p, "job_id")
     if not job_id:
         return fail("job_id is required")
-    if find_job(db, us, job_id) is None:
+    if find_job(db, co, job_id) is None:
         return fail("no such job")
     out = os.path.join(job_dir(job_id), "out")
     files = []
@@ -533,13 +582,14 @@ def api_job_files(db, p, auth, req):
 
 
 def api_job_file_url(db, p, auth, req):
-    us = login_user(db, auth)
-    if not us:
-        return fail("not logged in")
+    w = who(db, auth)
+    if w.err:
+        return fail(w.err)
+    us, co = w.user, w.company
     job_id = get_id(p, "job_id")
     if not job_id:
         return fail("job_id is required")
-    if find_job(db, us, job_id) is None:
+    if find_job(db, co, job_id) is None:
         return fail("no such job")
     path = p.get("path") if isinstance(p.get("path"), str) else ""
     if not app.safe_rel_path(path):

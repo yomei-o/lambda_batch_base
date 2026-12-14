@@ -2,6 +2,7 @@ CREATE TABLE job (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     job_id TEXT NOT NULL,
     user TEXT NOT NULL,
+    company TEXT,
     upload_id TEXT NOT NULL,
     type TEXT NOT NULL,
     params TEXT,

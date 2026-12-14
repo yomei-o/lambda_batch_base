@@ -438,7 +438,7 @@ def user_add(db: Session, skey: str, user: dict) -> dict:
         if user["user"]=="" or user["password"]=="" or user["type"]=="":
             return res
         cuser = model_user.User(
-            user=user["user"], type=user["type"], password=user["password"], company=user["company"]
+            user=user["user"], type=user["type"], password=user["password"], company=user.get("company") or ""
             )
         suser = get_user_from_session(db, skey)
         if suser is None:
@@ -449,7 +449,7 @@ def user_add(db: Session, skey: str, user: dict) -> dict:
         if tuser:
             return res
         if suser.type == "admin":
-            if user.type != "admin" and user.type != "user":
+            if user["type"] != "admin" and user["type"] != "user":
                 return res
             cuser.company = suser.company
         cuser.password = hash_pass(user["user"], user["password"])

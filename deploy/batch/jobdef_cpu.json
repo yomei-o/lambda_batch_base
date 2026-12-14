@@ -1,0 +1,33 @@
+{
+  "jobDefinitionName": "lbb-worker",
+  "type": "container",
+  "platformCapabilities": ["FARGATE"],
+  "containerProperties": {
+    "image": "public.ecr.aws/docker/library/python:3.12-slim",
+    "command": ["sh", "-c",
+      "rm -rf /tmp/lpr && cp -r /mnt/data/_app/lpr /tmp/lpr && chmod +x /tmp/lpr/lpr_video && cp /mnt/data/_app/batch_worker /tmp/w && chmod +x /tmp/w && exec /tmp/w --data-root /mnt/data --spec /mnt/data/_app/jobs.json --job \"$0\"",
+      "Ref::job_id"],
+    "environment": [
+      {"name": "LPR_DIR", "value": "/tmp/lpr"},
+      {"name": "INPUT_WAIT_SEC", "value": "900"}
+    ],
+    "resourceRequirements": [
+      {"type": "VCPU", "value": "4"},
+      {"type": "MEMORY", "value": "8192"}
+    ],
+    "jobRoleArn": "<ジョブのロール（S3 Files のクライアント権限）の ARN>",
+    "executionRoleArn": "<ecsTaskExecutionRole の ARN>",
+    "networkConfiguration": {"assignPublicIp": "DISABLED"},
+    "fargatePlatformConfiguration": {"platformVersion": "LATEST"},
+    "volumes": [{
+      "name": "data",
+      "s3filesVolumeConfiguration": {
+        "fileSystemArn": "<S3 Files のファイルシステムの ARN>",
+        "rootDirectory": "/",
+        "accessPointArn": "<S3 Files のアクセスポイントの ARN>"
+      }
+    }],
+    "mountPoints": [{"containerPath": "/mnt/data", "readOnly": false, "sourceVolume": "data"}]
+  },
+  "timeout": {"attemptDurationSeconds": 21600}
+}

@@ -1,0 +1,31 @@
+{
+  "jobDefinitionName": "lbb-worker-gpu",
+  "type": "container",
+  "platformCapabilities": ["EC2"],
+  "containerProperties": {
+    "image": "colmap/colmap:20261109.9263",
+    "command": ["sh", "-c",
+      "rm -rf /tmp/pano3d && cp -r /mnt/data/_app/pano3d /tmp/pano3d && chmod +x /tmp/pano3d/pano_frames /tmp/pano3d/pano2rig /tmp/pano3d/ply2scene && cp /mnt/data/_app/batch_worker /tmp/w && chmod +x /tmp/w && exec /tmp/w --data-root /mnt/data --spec /mnt/data/_app/jobs.json --job \"$0\"",
+      "Ref::job_id"],
+    "environment": [
+      {"name": "PANO3D_DIR", "value": "/tmp/pano3d"},
+      {"name": "INPUT_WAIT_SEC", "value": "900"}
+    ],
+    "resourceRequirements": [
+      {"type": "VCPU", "value": "4"},
+      {"type": "MEMORY", "value": "14000"},
+      {"type": "GPU", "value": "1"}
+    ],
+    "jobRoleArn": "<ジョブのロール（S3 Files のクライアント権限）の ARN>",
+    "volumes": [{
+      "name": "data",
+      "s3filesVolumeConfiguration": {
+        "fileSystemArn": "<S3 Files のファイルシステムの ARN>",
+        "rootDirectory": "/",
+        "accessPointArn": "<S3 Files のアクセスポイントの ARN>"
+      }
+    }],
+    "mountPoints": [{"containerPath": "/mnt/data", "readOnly": false, "sourceVolume": "data"}]
+  },
+  "timeout": {"attemptDurationSeconds": 14400}
+}

@@ -22,7 +22,8 @@ AWS Lambda の上に、**数 GB のファイルを S3 へ直接アップロー�
   COLMAP、ナンバープレート認識）。シェルは通さず argv で実行し、パラメータは正規表現で検査する。
 * **ストレージ**: Lambda と Batch の両方に **S3 Files**（S3 バケットの NFS マウント）で同じバケットを
   `/mnt/data` としてマウントする前提。ローカルでは普通のフォルダ。
-* **デモのアプリ**: ナンバープレート認識（`/html/lpr/`）と 360° 動画から 3D マップ（`/html/pano3d/`、GPU）。
+* **デモのアプリ**: ナンバープレート認識（`/html/lpr/`、[作り方](docs/demo_lpr.md)）と
+  360° 動画から 3D マップ（`/html/pano3d/`、GPU、[作り方](docs/demo_pano3d.md)）。
   それぞれ別のログイン画面を持ち、プロジェクトごとに動画をまとめて何本でも解析・削除できる。
 * **AWS SDK は使わない**: SigV4 署名から自前（`cpp/main/aws_sigv4.h`、`python/aws_sigv4.py`）。
   botocore と署名が一致することをテストで確認している。
@@ -51,6 +52,8 @@ AWS Lambda の上に、**数 GB のファイルを S3 へ直接アップロー�
 | `batch/pano3d/` | サンプルの解析（GPU）: 360° の mp4 → 3D マップ（[pano3d_wasm] と COLMAP を使う） |
 | `html/` | 両サーバが `/html/` で出す画面（`index.html` はすべての解析を扱う管理用の画面） |
 | `html/lpr/`, `html/pano3d/` | デモのアプリ（それぞれ `login.html` と `index.html`。共通部分は `html/app/`） |
+| `docs/` | デモの作り方（`demo_lpr.md`、`demo_pano3d.md`） |
+| `deploy/batch/` | AWS Batch のひな形（ジョブ定義 CPU / GPU、GPU のコンピューティング環境と起動テンプレート） |
 | `tests/` | テスト（下記） |
 
 ## 手元で動かす
@@ -105,6 +108,10 @@ LBB_BASE=https://xxxx.lambda-url.ap-northeast-1.on.aws build/Release/gradio_app 
 両方で同じなので、gradio_client からも同じように呼べます。
 
 ### デモのアプリ（ブラウザ）
+
+作り方（ビルド、手元で試す、AWS の GPU の設定まで）はデモごとのページにあります:
+**[docs/demo_lpr.md](docs/demo_lpr.md)**（ナンバープレート認識）、**[docs/demo_pano3d.md](docs/demo_pano3d.md)**（360° 動画から 3D マップ）。
+AWS Batch の設定のひな形は `deploy/batch/`、お試し用の会社とユーザは `client/make_demo_user.py` で作れます。
 
 `/html/lpr/login.html`（ナンバープレート認識）と `/html/pano3d/login.html`（360° 動画から 3D マップ）。
 ログインはどちらもローカルアカウントか Safie アカウントで、ログイン画面とメイン画面がアプリごとに分かれています。

@@ -38,14 +38,15 @@
       ]
     },
     "plate": {
-      "title": "ナンバープレート認識",
+      "title": "ナンバープレート認識（サンプル。mp4 → plates.csv）",
       "params": {
-        "fps": {"default": "2", "pattern": "^[0-9]+(\\.[0-9]+)?$", "title": "切り出す枚数/秒"}
+        "interval": {"default": "0.5", "pattern": "^[0-9]+(\\.[0-9]+)?$", "title": "全体を探す間隔（秒）"},
+        "start": {"default": "0", "pattern": "^[0-9]+(\\.[0-9]+)?$", "title": "開始（秒）"},
+        "end": {"default": "0", "pattern": "^[0-9]+(\\.[0-9]+)?$", "title": "終了（秒、0 は最後まで）"}
       },
       "steps": [
-        ["mkdir", "{work}/frames"],
-        ["ffmpeg", "-hide_banner", "-nostdin", "-y", "-i", "{input}", "-vf", "fps={fps}", "-q:v", "2", "{work}/frames/%06d.jpg"],
-        ["${PLATE_CMD}", "{work}/frames", "{out}/plates.json"]
+        ["${LPR_DIR}/lpr_video", "--models", "${LPR_DIR}/models", "--out", "{out}",
+         "--coarse", "{interval}", "--start", "{start}", "--end", "{end}", "{input}"]
       ]
     }
   }

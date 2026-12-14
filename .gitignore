@@ -9,3 +9,6 @@ data/
 python/data/
 *.mp4
 *.mov
+batch/lpr/lpr_analyzer_cpp/
+batch/lpr/models/
+build-lpr*/

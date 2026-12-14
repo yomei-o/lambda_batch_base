@@ -28,6 +28,8 @@ AWS Lambda の上に、**数 GB のファイルを S3 へ直接アップロー�
   C++ でも Python（uvicorn）でも、普通の HTTP サーバをそのまま Lambda に載せる。
 
 [lambda_web_adapter_cpp]: https://github.com/yomei-o/lambda_web_adapter_cpp
+[gradio_cpp]: https://github.com/yomei-o/gradio_cpp
+[lpr_analyzer_cpp]: https://github.com/yomei-o/lpr_analyzer_cpp
 
 ## フォルダ
 
@@ -40,7 +42,9 @@ AWS Lambda の上に、**数 GB のファイルを S3 へ直接アップロー�
 | `python/` | Python サーバ（FastAPI + SQLAlchemy） |
 | `batch/cpp/`, `batch/python/` | 解析ワーカー（同じ status.json を書く） |
 | `spec/jobs.json` | 解析の種類（サーバとワーカーが共有） |
-| `client/lbb_client.py` | Python の API クライアント（依存なし） |
+| `client/lbb_client.py`, `client/lbb_client.hpp` | API クライアント（Python は依存なし、C++ はヘッダオンリー） |
+| `client/gradio_app.py`, `client/gradio_app.cpp` | Gradio の画面（Python は gradio、C++ は [gradio_cpp]）。同じ画面・同じ API 名 |
+| `batch/lpr/` | サンプルの解析: mp4 → ナンバープレートの CSV（[lpr_analyzer_cpp] を使う） |
 | `html/` | 両サーバが `/html/` で出す画面（`index.html` がアップロードとジョブの画面） |
 | `tests/` | テスト（下記） |
 
@@ -77,6 +81,41 @@ ADMIN_PASSWORD=pw PORT=8000 WORKER_CMD="python batch/python/batch_worker.py --sp
 `http://127.0.0.1:8000/` を開き、`root` / `pw` でログインします。S3 も Batch も設定しなければ、
 アップロードは `DATA_ROOT`（既定 `./data`）へ、ジョブは手元のワーカー（`WORKER_CMD`）で動きます。
 `WORKER_CMD` は空白で区切るだけなので、空白を含むパスは使えません。
+
+### Gradio の画面
+
+サーバ（手元でも Lambda でも）の API を呼ぶだけの画面です。ログイン（ローカルアカウント / Safie）→
+ファイルを送る → 解析を選んで実行 → 結果（CSV は表で）を見る・落とす。ファイルは Gradio を動かしている PC から
+S3 へ presigned URL で直接送ります。
+
+```sh
+pip install gradio
+LBB_BASE=http://127.0.0.1:8000 python client/gradio_app.py               # http://127.0.0.1:7860
+
+cmake -S cpp -B build -DGRADIO_CPP_DIR=<gradio_cpp を置いた場所> && cmake --build build --config Release
+LBB_BASE=https://xxxx.lambda-url.ap-northeast-1.on.aws build/Release/gradio_app   # https にも話せる
+```
+
+`GRADIO_PORT`（既定 7860）、`GRADIO_HOST`（既定 127.0.0.1）。API 名（`/login`, `/run`, `/jobs`, `/results`）は
+両方で同じなので、gradio_client からも同じように呼べます。
+
+### サンプルの解析: ナンバープレート認識（`plate`）
+
+mp4 を渡すと、通過した車の時刻とナンバーを `plates.csv`（Excel でそのまま開ける UTF-8 BOM 付き）と
+`plates.json` に出します。中身は [lpr_analyzer_cpp] のブラウザ版と同じ解析（検出・4 隅補正・認識・追跡）で、
+MP4 の読み込みと H.264 のデコードも同梱の FFmpeg（必要な分だけ）なので、ffmpeg コマンドは要りません。
+長い動画は時間で区切ってスレッドで並べて解きます。あくまで「Batch で何か重いものを動かす」例です。
+
+```sh
+sh batch/lpr/fetch.sh                      # lpr_analyzer_cpp（決まったコミット）と BSD のモデルを取ってくる
+cmake -S batch/lpr -B build-lpr -DCMAKE_BUILD_TYPE=Release && cmake --build build-lpr -j   # Linux。全部静的リンク
+# x86_64 へのクロス: -DCMAKE_TOOLCHAIN_FILE=deploy/lambda/toolchain-x86_64.cmake
+build-lpr/lpr_video --models batch/lpr/models --out out --end 300 movie.mp4
+```
+
+ワーカーには `LPR_DIR`（`lpr_video` と `models/` を置いたフォルダ）を環境変数で渡します。
+モデルは自前学習の BSD-3-Clause のもの（`plate_det_scratch_*`、`plate_ocr_syn1`）。AGPL の検出器は使いません。
+FFmpeg は LGPL 2.1 で、静的リンクしているので、配るときは FFmpeg のソースと再リンクの手段を用意してください。
 
 ## 環境変数
 
@@ -153,6 +192,7 @@ python tests/test_oauth_mock.py    # 偽の認可サーバで OAuth（ブラウ�
 python tests/test_adapter.py       # 偽の Lambda Runtime API で lambda-adapter（v1/v2、Cookie、バイナリ、偽装ヘッダ）
 python tests/test_html_oauth.py    # 画面の「Safieアカウントでログイン」をブラウザ（Playwright）で押す
 python tests/test_html_company.py  # 会社・メンバー設定（admin_login → admin_company）をブラウザで
+python tests/test_gradio.py        # Gradio の画面（gradio_client で）。--ui build/Release/gradio_app で C++ 版
 python tests/test_sigv4.py         # SigV4: C++ と Python が一致
 python tests/sigv4_vs_botocore.py  # SigV4: Python と botocore が一致
 ```
@@ -168,6 +208,21 @@ python tests/sigv4_vs_botocore.py  # SigV4: Python と botocore が一致
   `FileSystemConfigs` で `/mnt/data`、Batch のジョブ定義には同じアクセスポイントのボリューム
 * Lambda のロール: S3（オブジェクトとマルチパート）、`batch:SubmitJob/DescribeJobs/TerminateJob`、
   S3 Files のクライアント権限
+
+つまずいたところ:
+
+* **S3 Files のルートは root:root 0755** に見えるので、アクセスポイントのユーザ（例: uid 1000）は `jobs/` を作れない。
+  S3 にディレクトリの印のオブジェクト `jobs/` を、メタデータ `file-owner: 1000`、`file-group: 1000`、
+  `file-permissions: 0040775` 付きで置いておく
+* プライベートサブネットのルートテーブルに NAT への既定ルートが無いと、Lambda から Batch の API が
+  タイムアウトする
+* ログインはユーザごとに 1 セッション。同じユーザで別にログインすると、前のトークンは使えなくなる
+
+Batch（Fargate）の例: コンピューティング環境は FARGATE（プライベートサブネット）、ジョブ定義の
+`containerProperties.volumes[].s3filesVolumeConfiguration` に S3 Files のアクセスポイントを書いて `/mnt/data` にマウント。
+イメージは `python:3.12-slim` のままにして、ワーカー（と `lpr_video` などの解析）は `s3://<bucket>/_app/` に置き、
+マウント先の `/mnt/data/_app/` から動かすと、イメージを作らずに済みます。コマンドは
+`["sh", "-c", "exec /mnt/data/_app/batch_worker --spec /mnt/data/_app/jobs.json \"$0\"", "Ref::job_id"]` の形。
 
 S3 Files は、S3 に直接置いたものがマウント先に見えるまで少しかかり、マウント先に書いたものは書き終えて
 約 1 分で S3 に出ます。ワーカーは入力が正しい大きさで見えるまで待ち（`INPUT_WAIT_SEC`）、

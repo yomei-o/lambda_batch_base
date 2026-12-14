@@ -44,7 +44,18 @@ target_include_directories(batch_worker PRIVATE main)
 add_executable(sigv4_cli ../tests/cpp/sigv4_cli.cpp)
 target_include_directories(sigv4_cli PRIVATE main)
 
-foreach(t lambda_server lambda-adapter batch_worker sigv4_cli)
+set(TARGETS lambda_server lambda-adapter batch_worker sigv4_cli)
+
+# Gradio の画面（任意）: -DGRADIO_CPP_DIR=<yomei-o/gradio_cpp を置いた場所>
+# httplib.h と json.hpp は main/ のもの（mbedtls で https が使える版）を先に見つけさせる
+set(GRADIO_CPP_DIR "" CACHE PATH "gradio_cpp の場所（空ならビルドしない）")
+if(GRADIO_CPP_DIR)
+  add_executable(gradio_app ../client/gradio_app.cpp)
+  target_include_directories(gradio_app PRIVATE main openssl include ../client ${GRADIO_CPP_DIR}/include ${GRADIO_CPP_DIR}/third_party)
+  list(APPEND TARGETS gradio_app)
+endif()
+
+foreach(t ${TARGETS})
   if(WIN32)
     target_link_libraries(${t} PRIVATE ws2_32 crypt32)
   else()

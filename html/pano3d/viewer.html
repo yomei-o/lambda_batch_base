@@ -1,0 +1,474 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<!-- pano3d_wasm (MIT, https://github.com/yomei-o/pano3d_wasm) の viewer/index.html から batch/pano3d/make_viewer.py で作ったもの。手で直さない -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pano3d viewer</title>
+<style>
+  :root { --bg: #1a1c20; --fg: #e6e6e6; --muted: #9aa0a6; --panel: rgba(20,22,26,.82);
+          --accent: #4aa3ff; --dot: #c9ced6; --mark: #ff9f1a; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+               font: 13px system-ui, sans-serif; overflow: hidden; }
+  #c { position: fixed; inset: 0; width: 100%; height: 100%;
+       touch-action: none; cursor: grab; }
+  #c:active { cursor: grabbing; }
+  .panel { position: fixed; padding: 10px 12px; border-radius: 8px; background: var(--panel); }
+  #ui { left: 12px; top: 12px; max-width: calc(100vw - 48px); }
+  #ui label { display: flex; gap: 8px; align-items: center; margin: 4px 0; }
+  #ui input[type=range] { flex: 1; min-width: 120px; }
+  #ui button { margin: 2px 4px 2px 0; }
+  #stats, .help { color: var(--muted); }
+  .help { margin-top: 6px; line-height: 1.5; }
+  [hidden] { display: none !important; }
+  #mapbox { right: 12px; bottom: 12px; padding: 6px; }
+  #map { display: block; width: 220px; height: 220px; cursor: pointer; }
+  #credit { margin-top: 6px; color: var(--muted); font-size: 11px; }
+  #credit:empty { display: none; }
+  #marks { right: 12px; top: 12px; max-width: 240px; max-height: calc(100vh - 300px); overflow: auto; }
+  #marks button { display: block; width: 100%; margin: 0 0 8px; padding: 0; border: 2px solid transparent;
+                  border-radius: 6px; background: none; color: var(--fg); text-align: left; cursor: pointer; }
+  #marks button.on { border-color: var(--mark); }
+  #marks img { display: block; width: 100%; border-radius: 4px 4px 0 0; }
+  #marks span { display: block; padding: 3px 6px; font-size: 12px; }
+  @media (max-width: 600px) { #map { width: 140px; height: 140px; } #marks { max-width: 140px; } }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ui" class="panel">
+  <div id="stats">loading…</div>
+  <label id="scenepick" hidden>シーン <select id="scenesel"></select></label>
+  <div><button id="mode">3D 点群にする</button></div>
+  <label>位置 <input id="track" type="range" min="0" max="0" value="0"></label>
+  <label>解像度 <input id="res" type="range" min="0.25" max="1" step="0.05" value="0.75"></label>
+  <div class="only3d">
+    <label>点サイズ <input id="psize" type="range" min="0.5" max="4" step="0.1" value="1"></label>
+    <label>操作中の点数 <input id="budget" type="range" min="100000" max="4000000" step="100000" value="600000"></label>
+    <label><input id="edl" type="checkbox" checked> EDL 陰影</label>
+    <label><input id="ceil" type="checkbox"> 天井カット</label>
+    <button id="overview">俯瞰</button><button id="side">側面</button>
+  </div>
+  <div class="help" id="help"></div>
+  <div id="credit"></div>
+</div>
+<div id="mapbox" class="panel"><canvas id="map" width="440" height="440"></canvas></div>
+<div id="marks" class="panel" hidden></div>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const stats = document.getElementById('stats');
+const params = new URLSearchParams(location.search);
+// ?scene=NAME loads NAME/scene.p3d, NAME/scene.p3d.json and NAME/pano/*.jpg.
+// An optional scenes.json ([{name, title, credit}]) lists scenes for a picker
+// and supplies the default. An optional NAME/markers.json
+// ([{title, img, p: [x,y,z], yaw, pitch}], viewer axes) places other photos,
+// e.g. fixed cameras registered into the model, on the map.
+let sceneDir = params.get('scene');
+
+// ---- lambda_batch_base: ?job=<id> なら、シーンのファイルをジョブの結果から読む ----
+const LBB_JOB = params.get('job');
+if (LBB_JOB) {
+  const m = /(?:^|&)t=([^&]+)/.exec(location.hash.slice(1));
+  if (m) { sessionStorage.setItem('access_token', decodeURIComponent(m[1])); history.replaceState(null, '', location.pathname + location.search); }
+  sceneDir = 'scene';
+  const plainFetch = window.fetch.bind(window);
+  const api = new URL('../../api/batch/v0/job_file_url', location.href).href;
+  window.fetch = async (u, o) => {
+    if (typeof u === 'string' && u.startsWith('scene/')) {
+      let j = {};
+      for (let i = 0; i < 40; i++) {  // 結果は書き終えて約 1 分で S3 に出る。それまでは待つ
+        const r = await plainFetch(api, { method: 'POST', headers: { 'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + (sessionStorage.getItem('access_token') || '') },
+          body: JSON.stringify({ job_id: LBB_JOB, path: u.slice(6) }) });
+        j = await r.json().catch(() => ({}));
+        if (j.status === 'success' || !String(j.message || '').includes('not yet synced')) break;
+        const st = document.getElementById('stats');
+        if (st) st.textContent = '結果が S3 に出るのを待っています（約 1 分）…';
+        await new Promise(ok => setTimeout(ok, 5000));
+      }
+      if (j.status !== 'success') return new Response(j.message || 'not found', { status: 404 });
+      return plainFetch(new URL(j.url, location.href).href, o);
+    }
+    if (u === 'scenes.json') return new Response('[]', { status: 404 });
+    return plainFetch(u, o);
+  };
+  const back = document.createElement('a');
+  back.href = 'index.html'; back.textContent = '← 3D マップの一覧へ';
+  back.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:10;background:rgba(0,0,0,.6);color:#fff;' +
+                       'padding:6px 12px;border-radius:6px;font:13px system-ui,sans-serif;text-decoration:none';
+  document.body.appendChild(back);
+}
+
+const HELP = {
+  pano: 'ドラッグ: 見回す / ホイール: ズーム<br>W S A D・クリック: その方向の撮影位置へ移動<br>右下の地図クリック: その場所へ',
+  '3d': 'ドラッグ: 視点 / WASD: 移動 / Q E: 上下<br>ホイール: 移動速度 / Shift: 速く',
+};
+
+var Module = {
+  onRuntimeInitialized: start,
+  print: t => console.log(t), printErr: t => console.error(t),
+};
+
+async function start() {
+  const M = Module;
+  let scenes = [];
+  try {
+    const r = await fetch('scenes.json');
+    if (r.ok) scenes = await r.json();
+  } catch (e) { /* single-scene deployment */ }
+  if (!sceneDir) sceneDir = scenes.length ? scenes[0].name : 'scene';
+  if (scenes.length > 1) {
+    const sel = document.getElementById('scenesel');
+    for (const sc of scenes) sel.add(new Option(sc.title || sc.name, sc.name, false, sc.name === sceneDir));
+    sel.addEventListener('change', () => {
+      const q = new URLSearchParams(location.search);
+      q.set('scene', sel.value);
+      q.delete('pos');
+      location.search = q.toString();
+    });
+    document.getElementById('scenepick').hidden = false;
+  }
+  const info = scenes.find(sc => sc.name === sceneDir);
+  if (info && info.credit) document.getElementById('credit').textContent = info.credit;
+  const res = await fetch(`${sceneDir}/scene.p3d`);
+  if (!res.ok) { stats.textContent = `failed to load ${sceneDir}: ${res.status}`; return; }
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  let ptr = M._p3d_alloc(bytes.length);
+  M.HEAPU8.set(bytes, ptr);
+  const npts = M._p3d_load(ptr, bytes.length);
+  M._p3d_free(ptr);
+  if (npts < 0) { stats.textContent = 'invalid scene file'; return; }
+
+  // Capture positions with orientations; without them only 3D mode works.
+  let poses = [];
+  try {
+    const j = await fetch(`${sceneDir}/scene.p3d.json`);
+    if (j.ok) poses = (await j.json()).poses;
+  } catch (e) { console.warn('no poses', e); }
+  const hasPano = poses.length > 0;
+  let markers = [];
+  try {
+    const j = await fetch(`${sceneDir}/markers.json`);
+    if (j.ok) markers = await j.json();
+  } catch (e) { /* no markers */ }
+
+  const track = document.getElementById('track');
+  track.max = Math.max(0, M._p3d_track_count() - 1);
+  // Scene units are arbitrary (SfM has no scale); derive speed from point spacing.
+  let speed = M._p3d_scene_scale() * 40;
+  let mode = hasPano ? 'pano' : '3d';
+  let hfov = 1.5;
+
+  // Typical spacing between consecutive captures, for choosing step targets.
+  const gaps = poses.slice(1).map((p, i) => Math.hypot(p.p[0] - poses[i].p[0], p.p[2] - poses[i].p[2]))
+                    .sort((a, b) => a - b);
+  const spacing = gaps.length ? Math.max(gaps[gaps.length >> 1], 1e-4) : 1;
+
+  let w = 0, h = 0, image = null;
+  function resize() {
+    const scale = parseFloat(document.getElementById('res').value);
+    const nw = Math.max(64, Math.round(innerWidth * scale));
+    const nh = Math.max(64, Math.round(innerHeight * scale));
+    if (nw === w && nh === h) return;
+    w = nw; h = nh;
+    canvas.width = w; canvas.height = h;
+    M._p3d_resize(w, h);
+    image = ctx.createImageData(w, h);
+    fade = null;
+  }
+
+  // ---- panorama loading (browser decodes the JPEG; wasm only resamples) ----
+  const cache = new Map();  // pose index -> Promise<ImageData>
+  const scratch = document.createElement('canvas');
+  const sctx = scratch.getContext('2d', { willReadFrequently: true });
+  function loadPano(k) {
+    if (cache.has(k)) return cache.get(k);
+    const pr = fetch(`${sceneDir}/pano/${poses[k].frame}`)
+      .then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); })
+      .then(b => createImageBitmap(b))
+      .then(bmp => {
+        scratch.width = bmp.width; scratch.height = bmp.height;
+        sctx.drawImage(bmp, 0, 0);
+        return sctx.getImageData(0, 0, bmp.width, bmp.height);
+      });
+    cache.set(k, pr);
+    if (cache.size > 24) cache.delete(cache.keys().next().value);
+    pr.catch(() => cache.delete(k));
+    return pr;
+  }
+
+  let cur = -1, fade = null, loading = false;
+  async function gotoPose(k, animate = true) {
+    if (!hasPano || k < 0 || k >= poses.length) return;
+    loading = true;
+    let img;
+    try { img = await loadPano(k); } catch (e) { stats.textContent = `写真の読み込み失敗: ${poses[k].frame}`; loading = false; return; }
+    if (animate && cur >= 0 && image) fade = { from: new Uint8ClampedArray(image.data), t0: performance.now() };
+    const p = poses[k];
+    ptr = M._p3d_alloc(img.data.length + 36);
+    M.HEAPU8.set(img.data, ptr);
+    const rptr = ptr + img.data.length;
+    new Float32Array(M.HEAPU8.buffer, rptr, 9).set(p.R);
+    M._p3d_set_pano(ptr, img.width, img.height, rptr, p.p[0], p.p[1], p.p[2]);
+    M._p3d_free(ptr);
+    cur = k;
+    track.value = k;
+    loading = false;
+    touch();
+    // Warm up the neighbours and the likely next steps.
+    for (const d of [1, -1, 2, -2, 4, -4]) if (poses[k + d]) loadPano(k + d);
+    for (const dir of [0, Math.PI]) { const n = stepTarget(dir); if (n >= 0) loadPano(n); }
+  }
+
+  // Capture position in direction `rel` (radians, relative to the view yaw):
+  // the nearest one at least a couple of captures away inside a 45° cone.
+  function stepTarget(rel) {
+    if (cur < 0) return -1;
+    const yaw = M._p3d_get_yaw() + rel;
+    const fx = Math.sin(yaw), fz = Math.cos(yaw);
+    const c = poses[cur].p;
+    let best = -1, bestD = Infinity, near = -1, nearD = Infinity;
+    poses.forEach((p, j) => {
+      if (j === cur) return;
+      // Direction from the horizontal offset, distance in 3D: on stairs the
+      // capture directly above/below on another floor stays far away.
+      const dx = p.p[0] - c[0], dz = p.p[2] - c[2], hd = Math.hypot(dx, dz);
+      const d = Math.hypot(dx, p.p[1] - c[1], dz);
+      if (hd < 1e-6 || (dx * fx + dz * fz) / hd < 0.7) return;
+      if (d >= 2 * spacing && d < bestD) { best = j; bestD = d; }
+      if (d < nearD) { near = j; nearD = d; }
+    });
+    return best >= 0 ? best : near;
+  }
+  function step(rel) { const n = stepTarget(rel); if (n >= 0) gotoPose(n); }
+
+  function nearestPose() {
+    const pp = M._p3d_get_pos();
+    const q = new Float32Array(M.HEAPU8.buffer, pp, 3);
+    let best = 0, bd = Infinity;
+    poses.forEach((p, j) => {
+      const d = Math.hypot(p.p[0] - q[0], p.p[1] - q[1], p.p[2] - q[2]);
+      if (d < bd) { bd = d; best = j; }
+    });
+    return best;
+  }
+
+  function setMode(m) {
+    mode = m;
+    document.querySelectorAll('.only3d').forEach(e => e.hidden = mode !== '3d');
+    document.getElementById('mode').textContent = mode === 'pano' ? '3D 点群にする' : '写真にする';
+    document.getElementById('mode').hidden = !hasPano;
+    document.getElementById('help').innerHTML = HELP[mode];
+    M._p3d_set_fov(mode === 'pano' ? hfov : 1.5);
+    fade = null;
+    // Points and photo share the camera, so switching keeps the viewpoint.
+    if (mode === 'pano') gotoPose(nearestPose(), false);
+    touch();
+  }
+
+  // ---- input ----
+  const keys = new Set();
+  addEventListener('keydown', e => {
+    keys.add(e.code);
+    if (mode !== 'pano' || e.repeat) return;
+    const rel = { KeyW: 0, ArrowUp: 0, KeyS: Math.PI, ArrowDown: Math.PI,
+                  KeyA: Math.PI / 2, KeyD: -Math.PI / 2 }[e.code];
+    if (rel !== undefined) step(rel);
+  });
+  addEventListener('keyup', e => keys.delete(e.code));
+  addEventListener('blur', () => keys.clear());
+  addEventListener('resize', () => { resize(); touch(); });
+  addEventListener('wheel', e => {
+    if (mode === 'pano') {
+      hfov = Math.min(2.2, Math.max(0.4, hfov * (e.deltaY < 0 ? 1 / 1.1 : 1.1)));
+      M._p3d_set_fov(hfov);
+      touch();
+    } else {
+      speed *= e.deltaY < 0 ? 1.2 : 1 / 1.2;
+    }
+    e.preventDefault();
+  }, { passive: false });
+
+  let drag = null;
+  canvas.addEventListener('pointerdown', e => {
+    drag = { x: e.clientX, y: e.clientY, moved: 0 }; canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const k = 0.004 * (mode === 'pano' ? hfov / 1.5 : 1);
+    M._p3d_look((e.clientX - drag.x) * k, -(e.clientY - drag.y) * k);
+    drag.moved += Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y);
+    drag.x = e.clientX; drag.y = e.clientY;
+    touch();
+  });
+  canvas.addEventListener('pointerup', e => {
+    // A click (not a drag) in photo mode steps toward the clicked side.
+    if (drag && drag.moved < 4 && mode === 'pano') {
+      const r = canvas.getBoundingClientRect();
+      const nx = (e.clientX - r.left) / r.width - 0.5;
+      step(-Math.atan(2 * nx * Math.tan(hfov / 2)));
+    }
+    drag = null;
+  });
+  canvas.addEventListener('pointercancel', () => { drag = null; });
+
+  track.addEventListener('input', () => {
+    if (mode === 'pano') gotoPose(+track.value, false);
+    else { M._p3d_goto_track(+track.value); touch(); }
+  });
+  document.getElementById('mode').addEventListener('click', () => setMode(mode === 'pano' ? '3d' : 'pano'));
+  document.getElementById('psize').addEventListener('input',
+      e => { M._p3d_set_point_scale(+e.target.value); touch(); });
+  document.getElementById('res').addEventListener('input', () => { resize(); touch(); });
+  document.getElementById('edl').addEventListener('change',
+      e => { M._p3d_set_edl(e.target.checked ? 1 : 0); touch(); });
+  const ceil = document.getElementById('ceil');
+  ceil.addEventListener('change', () => { M._p3d_set_ceiling_cut(ceil.checked ? 1 : 0); touch(); });
+  document.getElementById('side').addEventListener('click', () => { M._p3d_side(); touch(); });
+  document.getElementById('overview').addEventListener('click', () => {
+    M._p3d_overview();
+    if (!ceil.checked) { ceil.checked = true; M._p3d_set_ceiling_cut(1); }
+    touch();
+  });
+
+  // ---- minimap: capture path from above, click to jump ----
+  const map = document.getElementById('map'), mctx = map.getContext('2d');
+  let mapXf = null;
+  if (poses.length) {
+    const xs = poses.map(p => p.p[0]), zs = poses.map(p => p.p[2]);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
+    const s = (map.width - 40) / Math.max(x1 - x0, z1 - z0, 1e-6);
+    const ox = (map.width - (x1 - x0) * s) / 2, oz = (map.height - (z1 - z0) * s) / 2;
+    // Seen from above: screen up = +z (the initial view direction), and in
+    // the right-handed, y-up world that puts +x on the left.
+    mapXf = { to: (x, z) => [ox + (x1 - x) * s, map.height - (oz + (z - z0) * s)] };
+  } else {
+    document.getElementById('mapbox').hidden = true;
+  }
+  function drawMap() {
+    if (!mapXf) return;
+    const css = getComputedStyle(document.documentElement);
+    mctx.clearRect(0, 0, map.width, map.height);
+    mctx.fillStyle = css.getPropertyValue('--dot');
+    for (const p of poses) {
+      const [x, y] = mapXf.to(p.p[0], p.p[2]);
+      mctx.fillRect(x - 2, y - 2, 4, 4);
+    }
+    const pp = new Float32Array(M.HEAPU8.buffer, M._p3d_get_pos(), 3);
+    const [x, y] = mapXf.to(pp[0], pp[2]);
+    const yaw = M._p3d_get_yaw();
+    mctx.strokeStyle = mctx.fillStyle = css.getPropertyValue('--mark');
+    mctx.lineWidth = 3;
+    for (const mk of markers) {
+      const [mx, my] = mapXf.to(mk.p[0], mk.p[2]);
+      mctx.fillRect(mx - 6, my - 6, 12, 12);
+      mctx.beginPath();
+      mctx.moveTo(mx, my);
+      mctx.lineTo(mx - 26 * Math.sin(mk.yaw), my - 26 * Math.cos(mk.yaw));
+      mctx.stroke();
+    }
+    mctx.fillStyle = css.getPropertyValue('--accent');
+    mctx.beginPath();
+    mctx.moveTo(x - 18 * Math.sin(yaw), y - 18 * Math.cos(yaw));
+    mctx.lineTo(x - 7 * Math.sin(yaw + 2.4), y - 7 * Math.cos(yaw + 2.4));
+    mctx.lineTo(x - 7 * Math.sin(yaw - 2.4), y - 7 * Math.cos(yaw - 2.4));
+    mctx.closePath();
+    mctx.fill();
+  }
+  map.addEventListener('click', e => {
+    const r = map.getBoundingClientRect();
+    const mx = (e.clientX - r.left) * map.width / r.width, my = (e.clientY - r.top) * map.height / r.height;
+    let best = -1, bd = Infinity;
+    poses.forEach((p, j) => {
+      const [x, y] = mapXf.to(p.p[0], p.p[2]);
+      const d = Math.hypot(x - mx, y - my);
+      if (d < bd) { bd = d; best = j; }
+    });
+    if (best < 0) return;
+    if (mode === 'pano') gotoPose(best);
+    else { M._p3d_goto_track(best); touch(); }
+  });
+
+  // ---- markers: go to the nearest capture and look the way the photo does ----
+  const marks = document.getElementById('marks');
+  async function gotoMarker(i, animate = true) {
+    const mk = markers[i];
+    let best = 0, bd = Infinity;
+    poses.forEach((p, j) => {
+      const d = Math.hypot(p.p[0] - mk.p[0], p.p[2] - mk.p[2]);
+      if (d < bd) { bd = d; best = j; }
+    });
+    if (mode === 'pano') await gotoPose(best, animate);
+    else M._p3d_goto_track(best);
+    const pitch = new Float32Array(M.HEAPU8.buffer, M._p3d_get_pitch_ptr(), 1)[0];
+    M._p3d_look(mk.yaw - M._p3d_get_yaw(), (mk.pitch || 0) - pitch);
+    marks.querySelectorAll('button').forEach((b, j) => b.classList.toggle('on', j === i));
+    touch();
+  }
+  markers.forEach((mk, i) => {
+    const b = document.createElement('button');
+    if (mk.img) { const im = document.createElement('img'); im.src = `${sceneDir}/${mk.img}`; im.alt = ''; b.append(im); }
+    const t = document.createElement('span'); t.textContent = mk.title || `photo ${i + 1}`; b.append(t);
+    b.addEventListener('click', () => gotoMarker(i));
+    marks.append(b);
+  });
+  marks.hidden = markers.length === 0;
+
+  // ---- render loop: on demand ----
+  const budget = document.getElementById('budget');
+  // ?full=1 always draws every point (headless screenshots never go idle).
+  const forceFull = params.get('full') === '1';
+  let lastChange = performance.now(), fullDone = false;
+  function touch() { lastChange = performance.now(); fullDone = false; }
+
+  resize();
+  setMode(params.get('mode') === '3d' || !hasPano ? '3d' : 'pano');
+  if (hasPano && params.has('pos')) gotoPose(+params.get('pos'), false);
+  if (hasPano && params.has('marker') && markers[+params.get('marker')]) gotoMarker(+params.get('marker'), false);
+
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.1, (now - last) / 1000); last = now;
+    if (mode === '3d') {
+      const v = speed * dt * (keys.has('ShiftLeft') || keys.has('ShiftRight') ? 4 : 1);
+      const f = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
+      const s = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
+      const u = (keys.has('KeyE') ? 1 : 0) - (keys.has('KeyQ') ? 1 : 0);
+      if (f || s || u) { M._p3d_move(f * v, s * v, u * v); touch(); }
+    }
+    const still = now - lastChange > 200;
+    if (!fullDone || fade) {
+      const t0 = performance.now();
+      let px, label;
+      if (mode === 'pano') {
+        if (cur < 0) { requestAnimationFrame(frame); return; }
+        px = M._p3d_render_pano();
+        label = `写真 ${cur + 1}/${poses.length} (${poses[cur].frame})`;
+      } else {
+        px = M._p3d_render(still || forceFull ? 0 : +budget.value);
+        label = `${npts.toLocaleString()} 点 · ${still || forceFull ? '全点' : '間引き'}`;
+      }
+      // HEAPU8 must be re-read each frame: memory growth replaces the buffer.
+      image.data.set(M.HEAPU8.subarray(px, px + w * h * 4));
+      if (fade) {
+        // Cross-fade from the previous photo while moving between positions.
+        // rAF's `now` is the frame start and can precede t0: clamp at 0.
+        const a = Math.min(1, Math.max(0, (now - fade.t0) / 300));
+        const d = image.data, f = fade.from;
+        for (let i = 0; i < d.length; i++) d[i] = f[i] + (d[i] - f[i]) * a;
+        if (a >= 1) fade = null;
+      }
+      ctx.putImageData(image, 0, 0);
+      stats.textContent = `${label} · ${w}×${h} · ${(performance.now() - t0).toFixed(1)} ms${loading ? ' · 読み込み中' : ''}`;
+      fullDone = mode === 'pano' || still;
+      drawMap();
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+</script>
+<script src="viewer.js"></script>
+</body>
+</html>

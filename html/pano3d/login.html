@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>360° 動画から 3D マップ — ログイン</title>
+<link rel="stylesheet" href="../app/app.css">
+<style>:root { --accent: #5b3cc4; }</style>
+</head>
+<body>
+<div class="login">
+  <div class="card">
+    <h1>360° 動画から 3D マップ</h1>
+    <p class="muted">360° カメラ（または VR180）で歩きながら撮った動画から、ブラウザで歩き回れる 3D マップを作ります。</p>
+    <input id="user" type="text" placeholder="ユーザ名" autocomplete="username">
+    <input id="pass" type="password" placeholder="パスワード" autocomplete="current-password">
+    <button id="btnLogin" class="primary">ログイン</button>
+    <div class="or">または</div>
+    <button id="btnOauth">Safie アカウントでログイン</button>
+    <p id="loginMsg" class="err"></p>
+  </div>
+</div>
+<script src="../app/lbb_app.js"></script>
+<script>LBB.loginPage("/html/pano3d/index.html");</script>
+</body>
+</html>

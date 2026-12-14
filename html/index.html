@@ -20,6 +20,8 @@
 <body>
 <h1>lambda_batch_base</h1>
 <p class="muted">大きなファイルを S3 に直接アップロードして、AWS Batch で解析します（ローカルでは同じ API がディスクとローカルのワーカーで動きます）。</p>
+<p>デモ: <a href="lpr/login.html">ナンバープレート認識</a> / <a href="pano3d/login.html">360° 動画から 3D マップ</a>
+  <span class="muted">（このページはすべての解析を扱う管理用の画面です）</span></p>
 
 <div id="login">
   <h2>ログイン</h2>
@@ -169,9 +171,18 @@ async function refresh() {
     $("jobs").tBodies[0].innerHTML = jobs.map((j) =>
       `<tr><td><a href="#" onclick="showJob('${j.job_id}');return false">${j.job_id.slice(0, 8)}</a></td><td>${esc(j.type)}</td><td>${esc(j.user)}</td>` +
       `<td class="st-${esc(j.status)}">${esc(j.status)}</td><td>${esc(j.message)}</td><td>${esc(j.created_at)}</td><td>` +
-      (["SUCCEEDED", "FAILED", "CANCELLED"].includes(j.status) ? "" : `<button onclick="cancelJob('${j.job_id}')">中止</button>`) +
+      (["SUCCEEDED", "FAILED", "CANCELLED"].includes(j.status) ? viewerLink(j.type, j.job_id, j.status) : `<button onclick="cancelJob('${j.job_id}')">中止</button>`) +
       `</td></tr>`).join("");
   } catch (e) { $("upMsg").textContent = e.message; }
+}
+
+// jobs.json の viewer（結果をブラウザで見るページ）へのリンク。トークンは # の後ろ（サーバには送られない）
+function viewerLink(type, id, status) {
+  const t = config.types[type];
+  if (status !== "SUCCEEDED" || !t || !t.viewer) return "";
+  const u = new URL("../" + t.viewer.replace("{job_id}", encodeURIComponent(id)), location.href);
+  u.hash = "t=" + encodeURIComponent(sessionStorage.getItem("access_token") || "");
+  return `<a href="${esc(u.href)}" target="_blank">見る</a>`;
 }
 
 function showSubmit(uid, name) {
@@ -213,7 +224,7 @@ async function showJob(id) {
     const files = (await batch("job_files", {job_id: id})).files;
     const w = st.worker || {};
     $("detail").innerHTML = `<h2>ジョブ ${id}</h2><p>状態: <b class="st-${esc(st.job.status)}">${esc(st.job.status)}</b> ` +
-      (w.steps ? `（${w.step}/${w.steps} ${esc(w.step_name)}）` : "") + ` ${esc(st.job.message)}</p>` +
+      (w.steps ? `（${w.step}/${w.steps} ${esc(w.step_name)}）` : "") + ` ${esc(st.job.message)} ${viewerLink(st.job.type, id, st.job.status)}</p>` +
       `<p>結果: ` + (files.length ? files.slice(0, 200).map((f) =>
         `<a href="#" onclick="dl('${id}','${esc(f.path).replace(/'/g, "")}');return false">${esc(f.path)}</a> (${fmtSize(f.size)})`).join(", ") : "まだありません") +
       `</p><pre>${esc(st.log)}</pre>`;

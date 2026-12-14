@@ -51,8 +51,8 @@ class Client:
             raise ApiError("%s: %s" % (path, res.get("message") or res))
         return res
 
-    def batch(self, name: str, **kw) -> dict:
-        return self.call("/api/batch/v0/" + name, kw)
+    def batch(self, api: str, /, **kw) -> dict:
+        return self.call("/api/batch/v0/" + api, kw)
 
     # ---- ログイン ----
     def login(self, user: str, password: str) -> str:
@@ -148,11 +148,31 @@ class Client:
     def config(self) -> dict:
         return self.batch("config")
 
-    def submit(self, upload_id: str, type_: str, params: dict = None) -> str:
-        return self.batch("job_submit", upload_id=upload_id, type=type_, params=params or {})["job_id"]
+    def submit(self, upload_id: str, type_: str, params: dict = None, project_id: str = "") -> str:
+        kw = {"project_id": project_id} if project_id else {}
+        return self.batch("job_submit", upload_id=upload_id, type=type_, params=params or {}, **kw)["job_id"]
 
-    def jobs(self) -> list:
-        return self.batch("job_list")["jobs"]
+    def jobs(self, project_id: str = "") -> list:
+        kw = {"project_id": project_id} if project_id else {}
+        return self.batch("job_list", **kw)["jobs"]
+
+    def delete_job(self, job_id: str):
+        """ジョブを消す（走っていれば止める。結果と、ほかで使っていない入力のファイルも消える）"""
+        return self.batch("job_delete", job_id=job_id)
+
+    # ---- プロジェクト（kind はアプリの名前: lpr, pano3d など）----
+    def projects(self, kind: str) -> list:
+        return self.batch("project_list", kind=kind)["projects"]
+
+    def create_project(self, kind: str, name: str) -> str:
+        return self.batch("project_create", kind=kind, name=name)["project_id"]
+
+    def rename_project(self, project_id: str, name: str):
+        return self.batch("project_rename", project_id=project_id, name=name)
+
+    def delete_project(self, project_id: str) -> int:
+        """プロジェクトと、その中のジョブを全部消す。消したジョブの数を返す"""
+        return self.batch("project_delete", project_id=project_id)["deleted_jobs"]
 
     def status(self, job_id: str) -> dict:
         return self.batch("job_status", job_id=job_id)

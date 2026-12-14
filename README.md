@@ -22,6 +22,8 @@ AWS Lambda の上に、**数 GB のファイルを S3 へ直接アップロー�
   COLMAP、ナンバープレート認識）。シェルは通さず argv で実行し、パラメータは正規表現で検査する。
 * **ストレージ**: Lambda と Batch の両方に **S3 Files**（S3 バケットの NFS マウント）で同じバケットを
   `/mnt/data` としてマウントする前提。ローカルでは普通のフォルダ。
+* **デモのアプリ**: ナンバープレート認識（`/html/lpr/`）と 360° 動画から 3D マップ（`/html/pano3d/`、GPU）。
+  それぞれ別のログイン画面を持ち、プロジェクトごとに動画をまとめて何本でも解析・削除できる。
 * **AWS SDK は使わない**: SigV4 署名から自前（`cpp/main/aws_sigv4.h`、`python/aws_sigv4.py`）。
   botocore と署名が一致することをテストで確認している。
 * **Lambda Web Adapter**: `cpp/adapter/lambda_web_adapter.cpp`（[lambda_web_adapter_cpp] を直したもの）。
@@ -30,6 +32,7 @@ AWS Lambda の上に、**数 GB のファイルを S3 へ直接アップロー�
 [lambda_web_adapter_cpp]: https://github.com/yomei-o/lambda_web_adapter_cpp
 [gradio_cpp]: https://github.com/yomei-o/gradio_cpp
 [lpr_analyzer_cpp]: https://github.com/yomei-o/lpr_analyzer_cpp
+[pano3d_wasm]: https://github.com/yomei-o/pano3d_wasm
 
 ## フォルダ
 
@@ -45,7 +48,9 @@ AWS Lambda の上に、**数 GB のファイルを S3 へ直接アップロー�
 | `client/lbb_client.py`, `client/lbb_client.hpp` | API クライアント（Python は依存なし、C++ はヘッダオンリー） |
 | `client/gradio_app.py`, `client/gradio_app.cpp` | Gradio の画面（Python は gradio、C++ は [gradio_cpp]）。同じ画面・同じ API 名 |
 | `batch/lpr/` | サンプルの解析: mp4 → ナンバープレートの CSV（[lpr_analyzer_cpp] を使う） |
-| `html/` | 両サーバが `/html/` で出す画面（`index.html` がアップロードとジョブの画面） |
+| `batch/pano3d/` | サンプルの解析（GPU）: 360° の mp4 → 3D マップ（[pano3d_wasm] と COLMAP を使う） |
+| `html/` | 両サーバが `/html/` で出す画面（`index.html` はすべての解析を扱う管理用の画面） |
+| `html/lpr/`, `html/pano3d/` | デモのアプリ（それぞれ `login.html` と `index.html`。共通部分は `html/app/`） |
 | `tests/` | テスト（下記） |
 
 ## 手元で動かす
@@ -98,6 +103,37 @@ LBB_BASE=https://xxxx.lambda-url.ap-northeast-1.on.aws build/Release/gradio_app 
 
 `GRADIO_PORT`（既定 7860）、`GRADIO_HOST`（既定 127.0.0.1）。API 名（`/login`, `/run`, `/jobs`, `/results`）は
 両方で同じなので、gradio_client からも同じように呼べます。
+
+### デモのアプリ（ブラウザ）
+
+`/html/lpr/login.html`（ナンバープレート認識）と `/html/pano3d/login.html`（360° 動画から 3D マップ）。
+ログインはどちらもローカルアカウントか Safie アカウントで、ログイン画面とメイン画面がアプリごとに分かれています。
+
+* **プロジェクト**: 会社の中に、アプリごとのプロジェクト（例: 「本社 12 月」）を作り、動画はプロジェクトに入れる。
+  一覧に動画の本数・処理中・完了・失敗の数が出る。名前の変更、削除（中の動画と結果も全部消える）ができる
+* **何本でも**: 動画を何本でもまとめて選ぶ（ドロップでも）と、1 本ずつ S3 へ送り、送れたものから解析を出す。
+  Batch では 1 本ずつ別のジョブなので並行して解析される
+* **中止・削除**: 走っている解析は「中止」で止まる。「削除」は止めたうえで結果と行を消し、元の動画も
+  ほかのジョブが使っていなければ消す
+* ナンバープレート認識は結果を表で見せ、プロジェクトの全部の結果を動画の名前の列を足した 1 つの CSV にできる。
+  3D マップは段階（コマ切り出し → … → 地図に変換）を見せ、できたら「3D で見る」でブラウザのビューア
+  （`viewer.html`、WebAssembly。GPU 不要）が開く
+
+### サンプルの解析: 360° 動画から 3D マップ（`pano3d`、GPU）
+
+360° カメラ（正距円筒図法、H.264）か VR180 で歩きながら撮った mp4 から、[pano3d_wasm] の 3D マップを作ります。
+手順は `batch/pano3d/pano3d.sh`: コマの切り出し（`pano_frames`、同梱の FFmpeg）→ 8 方向の透視画像に展開
+（`pano2rig`）→ COLMAP（CUDA）で特徴点・対応づけ・位置合わせ（global_mapper）・深度推定・点群 →
+`ply2scene` で `scene.p3d`。結果の `out/scene/` と `out/pano/` をビューアが `job_file_url` 経由で読みます。
+
+```sh
+sh batch/pano3d/fetch.sh                  # pano3d_wasm（決まったコミット）と、FFmpeg を含む lpr_analyzer_cpp
+cmake -S batch/pano3d -B build-p3d -DCMAKE_BUILD_TYPE=Release && cmake --build build-p3d -j   # Linux。全部静的リンク
+python batch/pano3d/make_viewer.py batch/pano3d/pano3d_wasm   # html/pano3d/viewer.html を作り直す
+```
+
+`jobs.json` で `"batch": "gpu"` にしてあるので、AWS では `BATCH_JOB_QUEUE_GPU` / `BATCH_JOB_DEFINITION_GPU`
+のキューに出ます（下の「AWS に置くとき」）。
 
 ### サンプルの解析: ナンバープレート認識（`plate`）
 
@@ -161,10 +197,16 @@ FFmpeg は LGPL 2.1 で、静的リンクしているので、配るときは FF
 | `upload_urls` | upload_id, parts（番号の配列、1 回 1000 まで） | urls {番号: URL} |
 | `upload_complete` | upload_id, parts [{part, etag}] | upload |
 | `upload_abort` / `upload_delete` | upload_id | |
-| `upload_list` / `job_list` | skip, limit | uploads / jobs |
-| `job_submit` | upload_id, type, params | job_id |
+| `upload_list` | skip, limit | uploads |
+| `job_list` | skip, limit, [project_id] | jobs（入力の filename 付き） |
+| `job_submit` | upload_id, type, params, [project_id] | job_id |
 | `job_status` | job_id | job, worker（status.json）, log（末尾 16 KB） |
 | `job_cancel` | job_id | |
+| `job_delete` | job_id | 走っていれば止め、結果と行を消す。入力はほかのジョブが使っていなければ消す |
+| `project_create` | kind（`[a-z0-9_]{1,32}`、アプリの名前）, name（1〜100 文字） | project_id |
+| `project_list` | kind | projects [{project_id, name, user, jobs, running, succeeded, failed, ...}] |
+| `project_rename` | project_id, name | |
+| `project_delete` | project_id | deleted_jobs（中のジョブも job_delete と同じに消す） |
 | `job_files` | job_id | files [{path, size}] |
 | `job_file_url` | job_id, path | url（presigned GET） |
 
@@ -188,6 +230,8 @@ FFmpeg は LGPL 2.1 で、静的リンクしているので、配るときは FF
 
 ```sh
 python tests/test_e2e_local.py     # C++/Python サーバ × C++/Python ワーカーの 4 通りで、アップロード〜解析〜ダウンロード
+python tests/test_projects.py      # プロジェクトとジョブの削除（走っているジョブの削除も）を両サーバで
+python tests/test_apps_ui.py       # デモのアプリ（lpr / pano3d）をブラウザで: プロジェクト・2 本まとめて・CSV・削除
 python tests/test_oauth_mock.py    # 偽の認可サーバで OAuth（ブラウザ・チケット・state の再利用拒否）を両サーバで
 python tests/test_adapter.py       # 偽の Lambda Runtime API で lambda-adapter（v1/v2、Cookie、バイナリ、偽装ヘッダ）
 python tests/test_html_oauth.py    # 画面の「Safieアカウントでログイン」をブラウザ（Playwright）で押す
@@ -225,6 +269,15 @@ Batch（Fargate）の例: コンピューティング環境は FARGATE（プラ�
 イメージを作らずに済みます。コマンドは
 `["sh", "-c", "cp /mnt/data/_app/batch_worker /tmp/w && chmod +x /tmp/w && exec /tmp/w --data-root /mnt/data --spec /mnt/data/_app/jobs.json --job \"$0\"", "Ref::job_id"]`
 の形。`plate` を使うときは `_app/lpr/`（`lpr_video` と `models/`）も `/tmp/lpr` にコピーして `LPR_DIR=/tmp/lpr` にする。
+
+GPU（`pano3d`）: コンピューティング環境は EC2（`g5.xlarge` など、`ec2Configuration` の `imageType` は
+`ECS_AL2023_NVIDIA`。AL2 はもう作れない）、インスタンスロールは `ecsInstanceRole`、ディスクは起動テンプレートで
+100 GB ほど。ジョブ定義はイメージ `colmap/colmap:<タグを固定>`、`resourceRequirements` に `GPU: 1`、
+`platformCapabilities: ["EC2"]`、S3 Files のボリュームは Fargate と同じ書き方で使える。コマンドで
+`_app/pano3d/`（`pano_frames`、`pano2rig`、`ply2scene`、`pano3d.sh`）を `/tmp/pano3d` にコピーして
+`PANO3D_DIR=/tmp/pano3d`。Lambda には `BATCH_JOB_QUEUE_GPU` と `BATCH_JOB_DEFINITION_GPU` を足す。
+S3 に直接 `jobs/<id>/job.json` を置いて試すときは、`jobs/<id>/` にも上と同じ所有者のメタデータが要る
+（無いとワーカーが `out/` を作れない。サーバ経由ならマウント先に書くので要らない）。
 
 S3 Files は、S3 に直接置いたものがマウント先に見えるまで少しかかり、マウント先に書いたものは書き終えて
 約 1 分で S3 に出ます。ワーカーは入力が正しい大きさで見えるまで待ち（`INPUT_WAIT_SEC`）、

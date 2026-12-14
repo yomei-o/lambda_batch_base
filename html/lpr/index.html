@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ナンバープレート認識</title>
+<link rel="stylesheet" href="../app/app.css">
+<style>
+  :root { --accent: #0b6e4f; }
+  .plate { font-size: 15px; font-weight: 600; letter-spacing: .03em; }
+  .low { color: #b45309; }
+  #opts { margin-top: 12px; }
+  #opts input { width: 90px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ナンバープレート認識</h1>
+  <span class="who"><span id="who"></span>（<span id="company"></span>）</span>
+  <button id="btnLogout">ログアウト</button>
+</header>
+<main>
+  <p id="noCompany" class="card err" hidden>会社に登録されていません。会社の管理者に、このアカウントを会社のメンバーに追加してもらってください。</p>
+  <div id="work" hidden></div>
+  <div id="opts" hidden>
+    <label>開始 <input type="number" id="start" value="0" min="0" step="1"> 秒</label>
+    <label>終了 <input type="number" id="end" value="0" min="0" step="1"> 秒（0 は最後まで）</label>
+    <label>全体を探す間隔 <input type="number" id="interval" value="0.5" min="0.1" step="0.1"> 秒</label>
+  </div>
+</main>
+<script src="../app/lbb_app.js"></script>
+<script>
+const {$, esc, statusText} = LBB;
+const CSV_LABEL = "全部の結果を 1 つの CSV に";
+
+(async () => {
+  const config = await LBB.mainPage("/html/lpr/login.html");
+  if (!config || !config.company) return;
+  if (!config.types.plate) { $("work").innerHTML = '<p class="card err">このサーバに plate の解析がありません</p>'; return; }
+  LBB.projectApp({
+    kind: "lpr", type: "plate", noun: "動画", accept: "video/mp4,.mp4", optsEl: $("opts"),
+    note: "動画はこのブラウザから S3 へ直接送られます（1 本数 GB まで）。解析は AWS Batch で、1 本ずつ別のマシンが並行して行います（4 vCPU で動画の長さの 0.6 倍ほど）。",
+    params: () => ({start: String(+$("start").value || 0), end: String(+$("end").value || 0), interval: String(+$("interval").value || 0.5)}),
+    projectButtons: (p, jobs) => jobs.some((j) => j.status === "SUCCEEDED") ? `<button data-act="csv">${CSV_LABEL}</button>` : "",
+    onProjectButton: (act, p, jobs, btn) => { if (act === "csv") mergedCsv(p, jobs, btn); },
+    detail,
+  });
+})();
+
+async function readPlates(id) {
+  const url = await LBB.fileUrl(id, "plates.csv");
+  const rows = LBB.parseCsv(await (await fetch(new URL(url, location.href))).text());
+  return {url, hdr: rows.shift() || [], rows};
+}
+
+// 1 本の結果
+async function detail(j, st, d) {
+  const log = st.log || "";
+  const pm = [...log.matchAll(/progress ([0-9.]+)%/g)].pop();
+  let h = `<h2>${esc(j.filename)}</h2><p>状態: <span class="st st-${esc(j.status)}">${esc(statusText[j.status] || j.status)}</span> ${esc(j.message)}</p>`;
+  if (j.status === "RUNNING" && pm) h += `<progress value="${pm[1] / 100}" max="1"></progress><p class="muted">解析 ${(+pm[1]).toFixed(1)}%</p>`;
+  if (["SUBMITTED", "PENDING", "RUNNABLE", "STARTING"].includes(j.status)) h += '<p class="muted">解析するマシンを準備しています…</p>';
+  if (j.status === "SUCCEEDED") h += '<div id="result" class="muted">結果を読み込み中…</div>';
+  if (j.status === "FAILED" || j.status === "RUNNING") h += `<details><summary class="muted">ログ</summary><pre>${esc(log.slice(-4000))}</pre></details>`;
+  d.innerHTML = h;
+  if (j.status !== "SUCCEEDED") return;
+  const box = $("result");
+  try {
+    const wait = setTimeout(() => { box.textContent = "結果が S3 に出るのを待っています（約 1 分）…"; }, 1500);
+    const {url, hdr, rows} = await readPlates(j.job_id);
+    clearTimeout(wait);
+    const col = (n) => hdr.indexOf(n);
+    const [cT, cP, cN, cR, cF] = [col("time"), col("plate"), col("num_conf"), col("region_conf"), col("frames")];
+    box.className = "";
+    box.innerHTML = `<p><b>${rows.length} 台</b> <a href="${esc(url)}" download="plates.csv">CSV をダウンロード</a>` +
+      ` <span class="muted">（確信度が低いところは<span class="low">橙色</span>）</span></p>` +
+      `<table><thead><tr><th>#</th><th>時刻</th><th>ナンバー</th><th>数字の確信度</th><th>地名の確信度</th><th>写ったコマ数</th></tr></thead><tbody>` +
+      rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r[cT])}</td><td class="plate">${esc(r[cP])}</td>` +
+        `<td class="${+r[cN] < 0.8 ? "low" : ""}">${esc(r[cN])}</td><td class="${+r[cR] < 0.8 ? "low" : ""}">${esc(r[cR])}</td><td>${esc(r[cF])}</td></tr>`).join("") +
+      "</tbody></table>";
+  } catch (e) { box.innerHTML = '<span class="err">' + esc(e.message) + "</span>"; }
+}
+
+// プロジェクトの全部の結果を、動画の名前の列を足して 1 つの CSV に（古い順）
+async function mergedCsv(p, jobs, btn) {
+  const done = jobs.filter((j) => j.status === "SUCCEEDED").reverse();
+  btn.disabled = true;
+  let out = "﻿", hdr0 = null, n = 0;
+  try {
+    for (let i = 0; i < done.length; i++) {
+      btn.textContent = `読み込み中 ${i + 1} / ${done.length}`;
+      const {hdr, rows} = await readPlates(done[i].job_id);
+      if (!hdr0) { hdr0 = hdr; out += LBB.csvRow(["video", ...hdr]); }
+      for (const r of rows) { out += LBB.csvRow([done[i].filename, ...hdr0.map((h) => r[hdr.indexOf(h)] ?? "")]); n++; }
+    }
+    LBB.saveBlob(p.name.replace(/[\\/:*?"<>|]/g, "_") + "_plates.csv", new Blob([out], {type: "text/csv"}));
+    btn.textContent = `${done.length} 本・${n} 台を保存しました`;
+  } catch (e) { alert(e.message); }
+  setTimeout(() => { btn.disabled = false; btn.textContent = CSV_LABEL; }, 3000);
+}
+</script>
+</body>
+</html>

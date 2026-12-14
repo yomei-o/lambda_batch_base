@@ -5,6 +5,8 @@
     "置き換え: {input}=入力ファイル {out}=出力フォルダ {work}=作業フォルダ {job_id}",
     "          {パラメータ名}=params の値（無ければ default） ${ENV}=ワーカーの環境変数",
     "builtin は外部コマンドを使わずワーカー自身が行う処理（probe）。",
+    "batch: \"gpu\" なら AWS Batch では BATCH_JOB_QUEUE_GPU / BATCH_JOB_DEFINITION_GPU に出す（無ければ既定）。",
+    "viewer: 結果をブラウザで見るページ（サーバからの相対 URL、{job_id} を置き換える）。画面がリンクを出す。",
     "パラメータの値は pattern に合うものだけ受け付ける（既定は英数字と . _ : - で 64 文字まで）。"
   ],
   "types": {
@@ -35,6 +37,20 @@
         ["ffmpeg", "-hide_banner", "-nostdin", "-y", "-i", "{input}", "-vf", "fps={fps}", "-q:v", "2", "{work}/images/%06d.jpg"],
         ["colmap", "automatic_reconstructor", "--workspace_path", "{out}", "--image_path", "{work}/images",
          "--quality", "{quality}", "--use_gpu", "{use_gpu}"]
+      ]
+    },
+    "pano3d": {
+      "title": "360° 動画から 3D マップ（GPU。ブラウザで歩いて見る）",
+      "batch": "gpu",
+      "viewer": "html/pano3d/viewer.html?job={job_id}",
+      "params": {
+        "fps": {"default": "3", "pattern": "^[0-9]+(\\.[0-9]+)?$", "title": "切り出す枚数/秒"},
+        "vr180": {"default": "0", "pattern": "^[01]$", "title": "VR180（前半分だけの動画）"},
+        "dense": {"default": "1", "pattern": "^[01]$", "title": "密な点群も作る（遅い）"},
+        "stride": {"default": "4", "pattern": "^[1-9][0-9]?$", "title": "密な点群に使うフレームの間隔"}
+      },
+      "steps": [
+        ["sh", "${PANO3D_DIR}/pano3d.sh", "{input}", "{work}", "{out}", "{fps}", "{vr180}", "{dense}", "{stride}"]
       ]
     },
     "plate": {

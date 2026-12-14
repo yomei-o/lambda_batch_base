@@ -1,4 +1,4 @@
-"""upload / job / oauth_state / oauth_token（C++ 版は cpp/models/*.ddl から作った model_*.h）
+"""upload / job / project / project_job / oauth_state / oauth_token（C++ 版は cpp/models/*.ddl から作った model_*.h）
 
 日時は UTC の "YYYY-MM-DD HH:MM:SS" 文字列で持つ（SQLite でも MySQL でも C++ と同じ形になるように）。
 """
@@ -59,3 +59,23 @@ class OauthToken(Base):
     refresh_token = Column(Text)
     expire = Column(Text, nullable=False)
     updated_at = Column(Text, nullable=False)
+
+
+class Project(Base):
+    __tablename__ = "project"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    project_id = Column(Text, nullable=False)
+    company = Column(Text, nullable=False)
+    kind = Column(Text, nullable=False)
+    name = Column(Text, nullable=False)
+    user = Column(Text, nullable=False)
+    status = Column(Text, nullable=False)
+    created_at = Column(Text, nullable=False)
+    updated_at = Column(Text, nullable=False)
+
+
+class ProjectJob(Base):
+    __tablename__ = "project_job"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    project_id = Column(Text, nullable=False)
+    job_id = Column(Text, nullable=False)

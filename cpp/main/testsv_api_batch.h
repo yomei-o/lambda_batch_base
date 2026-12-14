@@ -23,10 +23,15 @@
 //   /api/batch/v0/upload_abort       {upload_id}
 //   /api/batch/v0/upload_list        {skip, limit}
 //   /api/batch/v0/upload_delete      {upload_id}
-//   /api/batch/v0/job_submit         {upload_id, type, params:{}} → {job_id}
-//   /api/batch/v0/job_list           {skip, limit}
+//   /api/batch/v0/job_submit         {upload_id, type, params:{}, [project_id]} → {job_id}
+//   /api/batch/v0/job_list           {skip, limit, [project_id]}（各ジョブに入力の filename も付く）
 //   /api/batch/v0/job_status         {job_id} → {job, status(status.json), log}
 //   /api/batch/v0/job_cancel         {job_id}
+//   /api/batch/v0/job_delete         {job_id}  走っていれば止め、結果と行を消す。入力はほかのジョブが使っていなければ消す
+//   /api/batch/v0/project_create     {kind, name} → {project_id}   kind はアプリの名前（lpr, pano3d など）
+//   /api/batch/v0/project_list       {kind} → {projects:[{project_id, name, jobs, running, succeeded, failed, ...}]}
+//   /api/batch/v0/project_rename     {project_id, name}
+//   /api/batch/v0/project_delete     {project_id}  中のジョブも全部 job_delete と同じように消す
 //   /api/batch/v0/job_files          {job_id} → {files:[{path,size}]}
 //   /api/batch/v0/job_file_url       {job_id, path} → {url}
 // ファイルとジョブは会社（user.company が指す object の folder/company）ごと。同じ会社のメンバーは
@@ -58,6 +63,7 @@
 #include "lambda_server.h"
 #include "model_job.h"
 #include "model_object.h"
+#include "model_project.h"
 #include "model_upload.h"
 #include "testsv_api_user.h"
 
@@ -118,6 +124,11 @@ inline void create_tables(sql::connection& db)
                ", job_id TEXT NOT NULL, user TEXT NOT NULL, company TEXT, upload_id TEXT NOT NULL, type TEXT NOT NULL,"
                " params TEXT, status TEXT NOT NULL, message TEXT, runner_id TEXT,"
                " created_at TEXT NOT NULL, updated_at TEXT NOT NULL)");
+    db.execute(std::string("CREATE TABLE IF NOT EXISTS project (") + id +
+               ", project_id TEXT NOT NULL, company TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,"
+               " user TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)");
+    db.execute(std::string("CREATE TABLE IF NOT EXISTS project_job (") + id +
+               ", project_id TEXT NOT NULL, job_id TEXT NOT NULL)");
     // company 列が無かったころの表には足す（あればエラーになるので無視）
     for (const char* t : {"upload", "job"}) {
         try {
@@ -247,6 +258,119 @@ inline void skip_limit(const json& p, int& skip, int& limit)
 inline fs::path parts_dir(const std::string& upload_id) { return data_root() / ".parts" / upload_id; }
 inline fs::path job_dir(const std::string& job_id) { return data_root() / "jobs" / job_id; }
 
+// ---- プロジェクト・削除の下まわり ----
+inline bool find_project(sql::connection& db, const std::string& co, const std::string& project_id)
+{
+    const auto tab = test::project::Project{};
+    for (const auto& r : db(select(tab.id).from(tab).where(tab.projectId == project_id and tab.company == co and
+                                                           tab.status == "active"))) {
+        (void)r;
+        return true;
+    }
+    return false;
+}
+
+inline bool valid_kind(const std::string& k)
+{
+    if (k.empty() || k.size() > 32) return false;
+    for (char c : k)
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+    return true;
+}
+
+// プロジェクト名: 前後の空白を除いて 1〜100 文字（UTF-8 の文字数）、制御文字なし
+inline bool get_name(const json& p, std::string& out)
+{
+    if (!p.is_object() || !p.contains("name") || !p["name"].is_string()) return false;
+    std::string v = p["name"];
+    const char* ws = " \t\r\n\f\v";
+    size_t b = v.find_first_not_of(ws), e = v.find_last_not_of(ws);
+    if (b == std::string::npos) return false;
+    v = v.substr(b, e - b + 1);
+    size_t n = 0;
+    for (unsigned char c : v) {
+        if (c < 32 || c == 127) return false;
+        if ((c & 0xC0) != 0x80) n++;
+    }
+    if (n < 1 || n > 100) return false;
+    out = v;
+    return true;
+}
+
+// アップロードしたファイルを消す。エラーなら文字列
+inline std::string remove_upload_file(const json& up)
+{
+    if (is_s3()) {
+        std::string err;
+        if (!awsc::s3_delete(up["key"], err)) return "s3: " + err;
+        return "";
+    }
+    std::error_code ec;
+    fs::remove(data_root() / up["key"].get<std::string>(), ec);
+    return "";
+}
+
+inline void cancel_job_files(const json& job)
+{
+    app::write_file(job_dir(job["job_id"]) / "cancel", app::now_str());
+    if (runner() == "batch" && !job.value("runner_id", "").empty() && job["runner_id"] != "local") {
+        std::string err;
+        awsc::batch_terminate(job["runner_id"], "cancelled by user", err);
+    }
+}
+
+inline bool is_terminal(const std::string& s);
+
+// フォルダを消す。消せないもの（Windows で開かれているファイルなど）があっても残りは消す（Python の rmtree(ignore_errors=True) と同じ）
+inline void remove_tree(const fs::path& dir)
+{
+    std::error_code ec;
+    if (fs::remove_all(dir, ec) != (std::uintmax_t)-1 && !ec) return;
+    std::vector<fs::path> v;
+    for (auto it = fs::directory_iterator(dir, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) v.push_back(it->path());
+    for (auto& p : v) {
+        std::error_code e2;
+        if (fs::is_directory(p, e2)) remove_tree(p);
+        else fs::remove(p, e2);
+    }
+    fs::remove(dir, ec);
+}
+
+// ジョブを消す: 走っていれば止め、結果のフォルダと行を消す。入力のファイルは、ほかのジョブが使っていなければ消す
+inline void delete_job(sql::connection& db, const std::string& co, const json& job)
+{
+    std::string job_id = job["job_id"], upload_id = job["upload_id"];
+    bool running = !is_terminal(job["status"]);
+    if (running) cancel_job_files(job);
+    remove_tree(job_dir(job_id));
+    if (running)  // まだ動いているワーカーが止まるように、中止の印だけ置き直す
+        app::write_file(job_dir(job_id) / "cancel", app::now_str());
+    const auto pj = test::project::ProjectJob{};
+    db(remove_from(pj).where(pj.jobId == job_id));
+    const auto tab = test::job::Job{};
+    db(remove_from(tab).where(tab.jobId == job_id and tab.company == co));
+    bool used = false;
+    for (const auto& r : db(select(tab.id).from(tab).where(tab.uploadId == upload_id and tab.company == co))) {
+        (void)r;
+        used = true;
+        break;
+    }
+    if (!used) {
+        json up = find_upload(db, co, upload_id);
+        if (!up.is_null() && up["status"] == "done" && remove_upload_file(up).empty())
+            set_upload_status(db, upload_id, "deleted");
+    }
+}
+
+// プロジェクトに入っているジョブの job_id
+inline std::vector<std::string> project_job_ids(sql::connection& db, const std::string& project_id)
+{
+    const auto pj = test::project::ProjectJob{};
+    std::vector<std::string> v;
+    for (const auto& r : db(select(pj.jobId).from(pj).where(pj.projectId == project_id))) v.push_back(r.jobId);
+    return v;
+}
+
 // ---- API: 設定 ----
 inline json api_config(json& p, std::string auth)
 {
@@ -261,6 +385,7 @@ inline json api_config(json& p, std::string auth)
                 params[pe.key()] = {{"default", pe.value().value("default", "")},
                                     {"title", pe.value().value("title", pe.key())}};
         types[el.key()] = {{"title", el.value().value("title", el.key())}, {"params", params}};
+        if (el.value().contains("viewer") && el.value()["viewer"].is_string()) types[el.key()]["viewer"] = el.value()["viewer"];
     }
     return {{"status", "success"},
             {"storage", storage()},
@@ -463,13 +588,8 @@ inline json api_upload_delete(json& p, std::string auth)
     json up = find_upload(db, co, upload_id);
     if (up.is_null() || up["status"] == "deleted") return fail("no such upload");
     if (up["status"] == "uploading") return fail("abort the upload first");
-    if (is_s3()) {
-        std::string err;
-        if (!awsc::s3_delete(up["key"], err)) return fail("s3: " + err);
-    } else {
-        std::error_code ec;
-        fs::remove(data_root() / up["key"].get<std::string>(), ec);
-    }
+    std::string err = remove_upload_file(up);
+    if (!err.empty()) return fail(err);
     set_upload_status(db, upload_id, "deleted");
     return {{"status", "success"}};
 }
@@ -569,6 +689,10 @@ inline json api_job_submit(json& p, std::string auth)
         if (!std::regex_match(v, std::regex(pat))) return fail("bad parameter: " + el.key());
         params[el.key()] = v;
     }
+    std::string project_id;
+    if (p.contains("project_id") && !(p["project_id"].is_null() || p["project_id"] == "")) {
+        if (!get_id(p, "project_id", project_id) || !find_project(db, co, project_id)) return fail("no such project");
+    }
 
     std::string job_id = app::random_hex(16);
     std::string now = app::now_str();
@@ -581,13 +705,23 @@ inline json api_job_submit(json& p, std::string auth)
     db(insert_into(tab).set(tab.jobId = job_id, tab.user = us, tab.company = co, tab.uploadId = upload_id, tab.type = type,
                             tab.params = params.dump(), tab.status = "SUBMITTED", tab.message = "",
                             tab.runnerId = "", tab.createdAt = now, tab.updatedAt = now));
+    if (!project_id.empty()) {
+        const auto pj = test::project::ProjectJob{};
+        db(insert_into(pj).set(pj.projectId = project_id, pj.jobId = job_id));
+    }
 
     std::string err, runner_id;
     std::string r = runner();
     bool ok = true;
     if (r == "batch") {
-        runner_id = awsc::batch_submit("job-" + job_id, app::env("BATCH_JOB_QUEUE"),
-                                       app::env("BATCH_JOB_DEFINITION"), {{"job_id", job_id}}, err);
+        // jobs.json の "batch": "gpu" なら BATCH_JOB_QUEUE_GPU / BATCH_JOB_DEFINITION_GPU（無ければ既定のもの）
+        std::string sfx = spec.contains("batch") && spec["batch"].is_string() ? spec["batch"].get<std::string>() : "";
+        for (auto& c : sfx) c = isalnum((unsigned char)c) ? (char)toupper((unsigned char)c) : '_';
+        std::string queue = sfx.empty() ? "" : app::env(("BATCH_JOB_QUEUE_" + sfx).c_str());
+        std::string jdef = sfx.empty() ? "" : app::env(("BATCH_JOB_DEFINITION_" + sfx).c_str());
+        if (queue.empty()) queue = app::env("BATCH_JOB_QUEUE");
+        if (jdef.empty()) jdef = app::env("BATCH_JOB_DEFINITION");
+        runner_id = awsc::batch_submit("job-" + job_id, queue, jdef, {{"job_id", job_id}}, err);
         ok = !runner_id.empty();
     } else if (r == "local") {
         ok = start_local_worker(job_id, err);
@@ -648,11 +782,26 @@ inline json api_job_list(json& p, std::string auth)
     skip_limit(p, skip, limit);
     const auto tab = test::job::Job{};
     std::vector<json> jobs;
-    for (const auto& r : db(select(all_of(tab)).from(tab).where(tab.company == co)
-                                .order_by(tab.id.desc()).offset((size_t)skip).limit((size_t)limit)))
-        jobs.push_back(job_json(r));
+    if (p.contains("project_id") && !(p["project_id"].is_null() || p["project_id"] == "")) {
+        std::string project_id;
+        if (!get_id(p, "project_id", project_id) || !find_project(db, co, project_id)) return fail("no such project");
+        std::vector<std::string> ids = project_job_ids(db, project_id);
+        if (!ids.empty())
+            for (const auto& r : db(select(all_of(tab)).from(tab).where(tab.company == co and tab.jobId.in(sqlpp::value_list(ids)))
+                                        .order_by(tab.id.desc()).offset((size_t)skip).limit((size_t)limit)))
+                jobs.push_back(job_json(r));
+    } else {
+        for (const auto& r : db(select(all_of(tab)).from(tab).where(tab.company == co)
+                                    .order_by(tab.id.desc()).offset((size_t)skip).limit((size_t)limit)))
+            jobs.push_back(job_json(r));
+    }
     json list = json::array();
-    for (auto& j : jobs) list.push_back(refresh_job(db, j));
+    for (auto& j : jobs) {
+        json up = find_upload(db, co, j["upload_id"]);
+        json r = refresh_job(db, j);
+        r["filename"] = up.is_null() ? "" : up.value("filename", "");
+        list.push_back(r);
+    }
     return {{"status", "success"}, {"jobs", list}};
 }
 
@@ -667,6 +816,8 @@ inline json api_job_status(json& p, std::string auth)
     json job = find_job(db, co, job_id);
     if (job.is_null()) return fail("no such job");
     job = refresh_job(db, job);
+    json up = find_upload(db, co, job["upload_id"]);
+    job["filename"] = up.is_null() ? "" : up.value("filename", "");
     json st = app::read_json_file(job_dir(job_id) / "status.json");
     return {{"status", "success"},
             {"job", job},
@@ -685,13 +836,118 @@ inline json api_job_cancel(json& p, std::string auth)
     json job = find_job(db, co, job_id);
     if (job.is_null()) return fail("no such job");
     if (is_terminal(job["status"])) return fail("job has already finished");
-    app::write_file(job_dir(job_id) / "cancel", app::now_str());
-    if (runner() == "batch" && !job.value("runner_id", "").empty() && job["runner_id"] != "local") {
-        std::string err;
-        awsc::batch_terminate(job["runner_id"], "cancelled by user", err);
-    }
+    cancel_job_files(job);
     set_job_status(db, job_id, "CANCELLED", "cancelled by user");
     return {{"status", "success"}};
+}
+
+inline json api_job_delete(json& p, std::string auth)
+{
+    sql::connection& db = get_sql_connection();
+    Who w = who(db, auth);
+    if (!w.err.empty()) return fail(w.err);
+    const std::string &us = w.user, &co = w.company;
+    std::string job_id;
+    if (!get_id(p, "job_id", job_id)) return fail("job_id is required");
+    json job = find_job(db, co, job_id);
+    if (job.is_null()) return fail("no such job");
+    delete_job(db, co, job);
+    return {{"status", "success"}};
+}
+
+// ---- プロジェクト: 会社の中で、種類（kind。例 lpr / pano3d）ごとにジョブをまとめる ----
+inline json api_project_create(json& p, std::string auth)
+{
+    sql::connection& db = get_sql_connection();
+    Who w = who(db, auth);
+    if (!w.err.empty()) return fail(w.err);
+    const std::string &us = w.user, &co = w.company;
+    std::string kind = p.is_object() && p.contains("kind") && p["kind"].is_string() ? p["kind"].get<std::string>() : "";
+    if (!valid_kind(kind)) return fail("bad kind");
+    std::string name;
+    if (!get_name(p, name)) return fail("bad name");
+    std::string project_id = app::random_hex(16), now = app::now_str();
+    const auto tab = test::project::Project{};
+    db(insert_into(tab).set(tab.projectId = project_id, tab.company = co, tab.kind = kind, tab.name = name,
+                            tab.user = us, tab.status = "active", tab.createdAt = now, tab.updatedAt = now));
+    return {{"status", "success"}, {"project_id", project_id}};
+}
+
+inline json api_project_list(json& p, std::string auth)
+{
+    sql::connection& db = get_sql_connection();
+    Who w = who(db, auth);
+    if (!w.err.empty()) return fail(w.err);
+    const std::string &us = w.user, &co = w.company;
+    std::string kind = p.is_object() && p.contains("kind") && p["kind"].is_string() ? p["kind"].get<std::string>() : "";
+    if (!valid_kind(kind)) return fail("bad kind");
+    const auto tab = test::project::Project{};
+    std::vector<json> rows;
+    for (const auto& r : db(select(all_of(tab)).from(tab).where(tab.company == co and tab.kind == kind and
+                                                                tab.status == "active").order_by(tab.id.desc())))
+        rows.push_back({{"project_id", std::string(r.projectId)}, {"kind", std::string(r.kind)},
+                        {"name", std::string(r.name)}, {"user", std::string(r.user)},
+                        {"created_at", std::string(r.createdAt)}, {"updated_at", std::string(r.updatedAt)}});
+    json list = json::array();
+    for (auto& pr : rows) {
+        int n = 0, running = 0, ok = 0, ng = 0;
+        for (auto& id : project_job_ids(db, pr["project_id"])) {
+            json j = find_job(db, co, id);
+            if (j.is_null()) continue;
+            j = refresh_job(db, j);
+            n++;
+            std::string st = j["status"];
+            if (st == "SUCCEEDED") ok++;
+            else if (st == "FAILED" || st == "CANCELLED") ng++;
+            else running++;
+        }
+        pr["jobs"] = n;
+        pr["running"] = running;
+        pr["succeeded"] = ok;
+        pr["failed"] = ng;
+        list.push_back(pr);
+    }
+    return {{"status", "success"}, {"projects", list}};
+}
+
+inline json api_project_rename(json& p, std::string auth)
+{
+    sql::connection& db = get_sql_connection();
+    Who w = who(db, auth);
+    if (!w.err.empty()) return fail(w.err);
+    const std::string &us = w.user, &co = w.company;
+    std::string project_id;
+    if (!get_id(p, "project_id", project_id)) return fail("project_id is required");
+    if (!find_project(db, co, project_id)) return fail("no such project");
+    std::string name;
+    if (!get_name(p, name)) return fail("bad name");
+    const auto tab = test::project::Project{};
+    db(update(tab).set(tab.name = name, tab.updatedAt = app::now_str()).where(tab.projectId == project_id and tab.company == co));
+    return {{"status", "success"}};
+}
+
+// プロジェクトと、その中のジョブ（結果・入力のファイルも）を全部消す
+inline json api_project_delete(json& p, std::string auth)
+{
+    sql::connection& db = get_sql_connection();
+    Who w = who(db, auth);
+    if (!w.err.empty()) return fail(w.err);
+    const std::string &us = w.user, &co = w.company;
+    std::string project_id;
+    if (!get_id(p, "project_id", project_id)) return fail("project_id is required");
+    if (!find_project(db, co, project_id)) return fail("no such project");
+    int n = 0;
+    for (auto& id : project_job_ids(db, project_id)) {
+        json j = find_job(db, co, id);
+        if (j.is_null()) continue;
+        delete_job(db, co, j);
+        n++;
+    }
+    const auto pj = test::project::ProjectJob{};
+    db(remove_from(pj).where(pj.projectId == project_id));
+    const auto tab = test::project::Project{};
+    db(update(tab).set(tab.status = "deleted", tab.updatedAt = app::now_str()).where(tab.projectId == project_id and tab.company == co));
+    return {{"status", "success"}, {"deleted_jobs", n}};
 }
 
 inline json api_job_files(json& p, std::string auth)
@@ -845,6 +1101,11 @@ inline void init_api_batch(Server& svr)
     BATCH_ROUTE("job_list", api_job_list);
     BATCH_ROUTE("job_status", api_job_status);
     BATCH_ROUTE("job_cancel", api_job_cancel);
+    BATCH_ROUTE("job_delete", api_job_delete);
+    BATCH_ROUTE("project_create", api_project_create);
+    BATCH_ROUTE("project_list", api_project_list);
+    BATCH_ROUTE("project_rename", api_project_rename);
+    BATCH_ROUTE("project_delete", api_project_delete);
     BATCH_ROUTE("job_files", api_job_files);
     BATCH_ROUTE_REQ("job_file_url", api_job_file_url);
     svr.Put("/api/batch/v0/local/part", handle_local_part);

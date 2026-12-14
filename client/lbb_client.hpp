@@ -242,12 +242,38 @@ public:
     // ---- ジョブ ----
     json config() const { return batch("config"); }
 
-    std::string submit(const std::string& upload_id, const std::string& type, const json& params = json::object()) const
+    std::string submit(const std::string& upload_id, const std::string& type, const json& params = json::object(),
+                       const std::string& project_id = "") const
     {
-        return batch("job_submit", {{"upload_id", upload_id}, {"type", type}, {"params", params}})["job_id"].get<std::string>();
+        json b = {{"upload_id", upload_id}, {"type", type}, {"params", params}};
+        if (!project_id.empty()) b["project_id"] = project_id;
+        return batch("job_submit", b)["job_id"].get<std::string>();
     }
 
-    json jobs() const { return batch("job_list")["jobs"]; }
+    json jobs(const std::string& project_id = "") const
+    {
+        json b = json::object();
+        if (!project_id.empty()) b["project_id"] = project_id;
+        return batch("job_list", b)["jobs"];
+    }
+    // ジョブを消す（走っていれば止める。結果と、ほかで使っていない入力のファイルも消える）
+    json delete_job(const std::string& job_id) const { return batch("job_delete", {{"job_id", job_id}}); }
+
+    // ---- プロジェクト（kind はアプリの名前: lpr, pano3d など）----
+    json projects(const std::string& kind) const { return batch("project_list", {{"kind", kind}})["projects"]; }
+    std::string create_project(const std::string& kind, const std::string& name) const
+    {
+        return batch("project_create", {{"kind", kind}, {"name", name}})["project_id"].get<std::string>();
+    }
+    json rename_project(const std::string& project_id, const std::string& name) const
+    {
+        return batch("project_rename", {{"project_id", project_id}, {"name", name}});
+    }
+    // プロジェクトと、その中のジョブを全部消す。消したジョブの数を返す
+    int delete_project(const std::string& project_id) const
+    {
+        return batch("project_delete", {{"project_id", project_id}})["deleted_jobs"].get<int>();
+    }
     json status(const std::string& job_id) const { return batch("job_status", {{"job_id", job_id}}); }
 
     json wait(const std::string& job_id, int timeout_s = 3600, std::function<void(const json&)> progress = nullptr) const

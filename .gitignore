@@ -12,3 +12,4 @@ python/data/
 batch/lpr/lpr_analyzer_cpp/
 batch/lpr/models/
 build-lpr*/
+batch/pano3d/pano3d_wasm/

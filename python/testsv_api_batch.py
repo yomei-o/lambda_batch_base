@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -29,8 +30,10 @@ MAX_URLS_PER_CALL = 1000
 TERMINAL = ("SUCCEEDED", "FAILED", "CANCELLED")
 U = model_batch.Upload
 J = model_batch.Job
+P = model_batch.Project
+PJ = model_batch.ProjectJob
 
-model_batch.Base.metadata.create_all(bind=engine, tables=[U.__table__, J.__table__])
+model_batch.Base.metadata.create_all(bind=engine, tables=[U.__table__, J.__table__, P.__table__, PJ.__table__])
 
 
 def _add_company_column():
@@ -115,6 +118,13 @@ def job_json(r):
             "created_at": r.created_at, "updated_at": r.updated_at}
 
 
+def project_json(r, counts):
+    return {"project_id": r.project_id, "kind": r.kind, "name": r.name, "user": r.user,
+            "created_at": r.created_at, "updated_at": r.updated_at,
+            "jobs": counts.get("jobs", 0), "running": counts.get("running", 0),
+            "succeeded": counts.get("succeeded", 0), "failed": counts.get("failed", 0)}
+
+
 def fail(msg):
     return {"status": "fail", "message": msg}
 
@@ -183,6 +193,60 @@ def find_job(db, co, job_id):
     return db.query(J).filter(J.job_id == job_id, J.company == co).first()
 
 
+def find_project(db, co, project_id):
+    return db.query(P).filter(P.project_id == project_id, P.company == co, P.status == "active").first()
+
+
+_KIND_RE = re.compile(r"^[a-z0-9_]{1,32}$")
+
+
+def get_name(p):
+    """プロジェクト名: 前後の空白を除いて 1〜100 文字、改行などの制御文字なし"""
+    v = p.get("name") if isinstance(p, dict) else None
+    if not isinstance(v, str):
+        return None
+    v = v.strip(" \t\r\n\f\v")
+    if not 1 <= len(v) <= 100 or any(ord(c) < 32 or ord(c) == 127 for c in v):
+        return None
+    return v
+
+
+def remove_upload_file(up):
+    """アップロードしたファイルを消す。エラーなら文字列"""
+    if is_s3():
+        ok, err = awsc.s3_delete(up.s3key)
+        return "" if ok else "s3: " + err
+    try:
+        os.remove(os.path.join(data_root(), up.s3key))
+    except OSError:
+        pass
+    return ""
+
+
+def cancel_job_row(row):
+    app.write_file(os.path.join(job_dir(row.job_id), "cancel"), app.now_str())
+    if runner() == "batch" and row.runner_id and row.runner_id != "local":
+        awsc.batch_terminate(row.runner_id, "cancelled by user")
+
+
+def delete_job_row(db, co, row):
+    """ジョブを消す: 走っていれば止め、結果のフォルダと行を消す。入力のファイルは、ほかのジョブが使っていなければ消す"""
+    running = row.status not in TERMINAL
+    if running:
+        cancel_job_row(row)
+    shutil.rmtree(job_dir(row.job_id), ignore_errors=True)
+    if running:  # まだ動いているワーカーが止まるように、中止の印だけ置き直す
+        app.write_file(os.path.join(job_dir(row.job_id), "cancel"), app.now_str())
+    db.query(PJ).filter(PJ.job_id == row.job_id).delete()
+    upload_id = row.upload_id
+    db.delete(row)
+    db.flush()
+    if db.query(J).filter(J.upload_id == upload_id, J.company == co).count() == 0:
+        up = find_upload(db, co, upload_id)
+        if up is not None and up.status == "done" and not remove_upload_file(up):
+            touch(up, status="deleted")
+
+
 def touch(row, **kw):
     for k, v in kw.items():
         setattr(row, k, v)
@@ -199,6 +263,8 @@ def api_config(db, p, auth, req):
         params = {k: {"default": v.get("default", ""), "title": v.get("title", k)}
                   for k, v in (t.get("params") or {}).items()}
         types[name] = {"title": t.get("title", name), "params": params}
+        if t.get("viewer"):
+            types[name]["viewer"] = t["viewer"]
     return {"status": "success", "storage": storage(), "runner": runner(),
             "part_size": default_part_size(), "user": w.user,
             "company": {"id": w.company, "name": w.company_name} if w.company else None, "types": types}
@@ -387,15 +453,9 @@ def api_upload_delete(db, p, auth, req):
         return fail("no such upload")
     if up.status == "uploading":
         return fail("abort the upload first")
-    if is_s3():
-        ok, err = awsc.s3_delete(up.s3key)
-        if not ok:
-            return fail("s3: " + err)
-    else:
-        try:
-            os.remove(os.path.join(data_root(), up.s3key))
-        except OSError:
-            pass
+    err = remove_upload_file(up)
+    if err:
+        return fail(err)
     touch(up, status="deleted")
     db.commit()
     return {"status": "success"}
@@ -455,6 +515,11 @@ def api_job_submit(db, p, auth, req):
         if not re.fullmatch(d.get("pattern", r"^[A-Za-z0-9._:-]{0,64}$"), v):
             return fail("bad parameter: " + k)
         params[k] = v
+    project_id = None
+    if p.get("project_id") not in (None, ""):
+        project_id = get_id(p, "project_id")
+        if not project_id or find_project(db, co, project_id) is None:
+            return fail("no such project")
 
     job_id = app.random_hex(16)
     now = app.now_str()
@@ -467,13 +532,18 @@ def api_job_submit(db, p, auth, req):
             params=json.dumps(params, separators=(",", ":"), sort_keys=True), status="SUBMITTED",
             message="", runner_id="", created_at=now, updated_at=now)
     db.add(row)
+    if project_id:
+        db.add(PJ(project_id=project_id, job_id=job_id))
     db.commit()
 
     r = runner()
     ok, err, runner_id = True, "", ""
     if r == "batch":
-        runner_id, err = awsc.batch_submit("job-" + job_id, app.env("BATCH_JOB_QUEUE"),
-                                           app.env("BATCH_JOB_DEFINITION"), {"job_id": job_id})
+        # jobs.json の "batch": "gpu" なら BATCH_JOB_QUEUE_GPU / BATCH_JOB_DEFINITION_GPU（無ければ既定のもの）
+        sfx = re.sub(r"[^A-Za-z0-9]", "_", str(types[typ].get("batch") or "")).upper()
+        queue = (sfx and app.env("BATCH_JOB_QUEUE_" + sfx)) or app.env("BATCH_JOB_QUEUE")
+        jdef = (sfx and app.env("BATCH_JOB_DEFINITION_" + sfx)) or app.env("BATCH_JOB_DEFINITION")
+        runner_id, err = awsc.batch_submit("job-" + job_id, queue, jdef, {"job_id": job_id})
         ok = bool(runner_id)
     elif r == "local":
         ok, err = start_local_worker(job_id)
@@ -514,8 +584,27 @@ def api_job_list(db, p, auth, req):
         return fail(w.err)
     us, co = w.user, w.company
     skip, limit = skip_limit(p)
-    rows = db.query(J).filter(J.company == co).order_by(J.id.desc()).offset(skip).limit(limit).all()
-    return {"status": "success", "jobs": [job_json(refresh_job(db, r)) for r in rows]}
+    q = db.query(J).filter(J.company == co)
+    if p.get("project_id") not in (None, ""):
+        project_id = get_id(p, "project_id")
+        if not project_id or find_project(db, co, project_id) is None:
+            return fail("no such project")
+        q = q.join(PJ, PJ.job_id == J.job_id).filter(PJ.project_id == project_id)
+    rows = q.order_by(J.id.desc()).offset(skip).limit(limit).all()
+    names = filenames(db, co, [r.upload_id for r in rows])
+    jobs = []
+    for r in rows:
+        j = job_json(refresh_job(db, r))
+        j["filename"] = names.get(r.upload_id, "")
+        jobs.append(j)
+    return {"status": "success", "jobs": jobs}
+
+
+def filenames(db, co, upload_ids):
+    if not upload_ids:
+        return {}
+    rows = db.query(U.upload_id, U.filename).filter(U.company == co, U.upload_id.in_(list(set(upload_ids)))).all()
+    return {r.upload_id: r.filename for r in rows}
 
 
 def api_job_status(db, p, auth, req):
@@ -531,7 +620,9 @@ def api_job_status(db, p, auth, req):
         return fail("no such job")
     row = refresh_job(db, row)
     st = app.read_json_file(os.path.join(job_dir(job_id), "status.json"))
-    return {"status": "success", "job": job_json(row), "worker": st if isinstance(st, dict) else {},
+    j = job_json(row)
+    j["filename"] = filenames(db, co, [row.upload_id]).get(row.upload_id, "")
+    return {"status": "success", "job": j, "worker": st if isinstance(st, dict) else {},
             "log": app.tail_file(os.path.join(job_dir(job_id), "log.txt"), 16 * 1024)}
 
 
@@ -548,12 +639,111 @@ def api_job_cancel(db, p, auth, req):
         return fail("no such job")
     if row.status in TERMINAL:
         return fail("job has already finished")
-    app.write_file(os.path.join(job_dir(job_id), "cancel"), app.now_str())
-    if runner() == "batch" and row.runner_id and row.runner_id != "local":
-        awsc.batch_terminate(row.runner_id, "cancelled by user")
+    cancel_job_row(row)
     touch(row, status="CANCELLED", message="cancelled by user")
     db.commit()
     return {"status": "success"}
+
+
+def api_job_delete(db, p, auth, req):
+    w = who(db, auth)
+    if w.err:
+        return fail(w.err)
+    us, co = w.user, w.company
+    job_id = get_id(p, "job_id")
+    if not job_id:
+        return fail("job_id is required")
+    row = find_job(db, co, job_id)
+    if row is None:
+        return fail("no such job")
+    delete_job_row(db, co, row)
+    db.commit()
+    return {"status": "success"}
+
+
+# ---- プロジェクト: 会社の中で、種類（kind。例 lpr / pano3d）ごとにジョブをまとめる ----
+def api_project_create(db, p, auth, req):
+    w = who(db, auth)
+    if w.err:
+        return fail(w.err)
+    us, co = w.user, w.company
+    kind = p.get("kind") if isinstance(p.get("kind"), str) else ""
+    if not _KIND_RE.match(kind):
+        return fail("bad kind")
+    name = get_name(p)
+    if name is None:
+        return fail("bad name")
+    project_id = app.random_hex(16)
+    now = app.now_str()
+    db.add(P(project_id=project_id, company=co, kind=kind, name=name, user=us, status="active",
+             created_at=now, updated_at=now))
+    db.commit()
+    return {"status": "success", "project_id": project_id}
+
+
+def api_project_list(db, p, auth, req):
+    w = who(db, auth)
+    if w.err:
+        return fail(w.err)
+    us, co = w.user, w.company
+    kind = p.get("kind") if isinstance(p.get("kind"), str) else ""
+    if not _KIND_RE.match(kind):
+        return fail("bad kind")
+    rows = db.query(P).filter(P.company == co, P.kind == kind, P.status == "active").order_by(P.id.desc()).all()
+    out = []
+    for r in rows:
+        c = {"jobs": 0, "running": 0, "succeeded": 0, "failed": 0}
+        for j in db.query(J).join(PJ, PJ.job_id == J.job_id).filter(PJ.project_id == r.project_id, J.company == co).all():
+            j = refresh_job(db, j)
+            c["jobs"] += 1
+            if j.status == "SUCCEEDED":
+                c["succeeded"] += 1
+            elif j.status in ("FAILED", "CANCELLED"):
+                c["failed"] += 1
+            else:
+                c["running"] += 1
+        out.append(project_json(r, c))
+    return {"status": "success", "projects": out}
+
+
+def api_project_rename(db, p, auth, req):
+    w = who(db, auth)
+    if w.err:
+        return fail(w.err)
+    us, co = w.user, w.company
+    project_id = get_id(p, "project_id")
+    if not project_id:
+        return fail("project_id is required")
+    row = find_project(db, co, project_id)
+    if row is None:
+        return fail("no such project")
+    name = get_name(p)
+    if name is None:
+        return fail("bad name")
+    touch(row, name=name)
+    db.commit()
+    return {"status": "success"}
+
+
+def api_project_delete(db, p, auth, req):
+    """プロジェクトと、その中のジョブ（結果・入力のファイルも）を全部消す"""
+    w = who(db, auth)
+    if w.err:
+        return fail(w.err)
+    us, co = w.user, w.company
+    project_id = get_id(p, "project_id")
+    if not project_id:
+        return fail("project_id is required")
+    row = find_project(db, co, project_id)
+    if row is None:
+        return fail("no such project")
+    jobs = db.query(J).join(PJ, PJ.job_id == J.job_id).filter(PJ.project_id == project_id, J.company == co).all()
+    for j in jobs:
+        delete_job_row(db, co, j)
+    db.query(PJ).filter(PJ.project_id == project_id).delete()
+    touch(row, status="deleted")
+    db.commit()
+    return {"status": "success", "deleted_jobs": len(jobs)}
 
 
 def api_job_files(db, p, auth, req):
@@ -651,8 +841,10 @@ for _name, _fn in [("config", api_config), ("upload_create", api_upload_create),
                    ("upload_abort", api_upload_abort), ("upload_list", api_upload_list),
                    ("upload_delete", api_upload_delete), ("job_submit", api_job_submit),
                    ("job_list", api_job_list), ("job_status", api_job_status),
-                   ("job_cancel", api_job_cancel), ("job_files", api_job_files),
-                   ("job_file_url", api_job_file_url)]:
+                   ("job_cancel", api_job_cancel), ("job_delete", api_job_delete),
+                   ("job_files", api_job_files), ("job_file_url", api_job_file_url),
+                   ("project_create", api_project_create), ("project_list", api_project_list),
+                   ("project_rename", api_project_rename), ("project_delete", api_project_delete)]:
     router.add_api_route("/batch/v0/" + _name, _make(_fn), methods=["POST"])
 
 CORS = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, PUT, POST, OPTIONS",

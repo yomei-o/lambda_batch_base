@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ナンバープレート認識 — ログイン</title>
+<link rel="stylesheet" href="../app/app.css">
+<style>:root { --accent: #0b6e4f; }</style>
+</head>
+<body>
+<div class="login">
+  <div class="card">
+    <h1>ナンバープレート認識</h1>
+    <p class="muted">防犯カメラの動画（mp4）から、通過した車の時刻とナンバーを一覧にします。</p>
+    <input id="user" type="text" placeholder="ユーザ名" autocomplete="username">
+    <input id="pass" type="password" placeholder="パスワード" autocomplete="current-password">
+    <button id="btnLogin" class="primary">ログイン</button>
+    <div class="or">または</div>
+    <button id="btnOauth">Safie アカウントでログイン</button>
+    <p id="loginMsg" class="err"></p>
+  </div>
+</div>
+<script src="../app/lbb_app.js"></script>
+<script>LBB.loginPage("/html/lpr/index.html");</script>
+</body>
+</html>

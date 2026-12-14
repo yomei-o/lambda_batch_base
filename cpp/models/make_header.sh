@@ -7,3 +7,4 @@ python ddl2cpp object.ddl model_object test::object 2>/dev/null
 python ddl2cpp upload.ddl model_upload test::upload 2>/dev/null
 python ddl2cpp job.ddl model_job test::job 2>/dev/null
 python ddl2cpp oauth.ddl model_oauth test::oauth 2>/dev/null
+python ddl2cpp project.ddl model_project test::project 2>/dev/null

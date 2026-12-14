@@ -35,13 +35,13 @@ def wait_up(port, proc, timeout=30):
     return False
 
 
-def start_server(kind, worker_cmd, port, workdir, build):
+def start_server(kind, worker_cmd, port, workdir, build, spec=None):
     env = dict(os.environ)
     for k in ("S3_BUCKET", "BATCH_JOB_QUEUE", "SAFIE_CLIENT_ID", "DATABASE_URL", "RDS_PROXY_HOST", "STORAGE",
               "JOB_RUNNER", "DATA_ROOT"):
         env.pop(k, None)
     env.update({"ADMIN_PASSWORD": "adminpw", "PORT": str(port), "HTML_DIR": os.path.join(ROOT, "html"),
-                "JOBS_SPEC": os.path.join(ROOT, "spec", "jobs.json"), "WORKER_CMD": worker_cmd,
+                "JOBS_SPEC": spec or os.path.join(ROOT, "spec", "jobs.json"), "WORKER_CMD": worker_cmd,
                 "PART_SIZE_MB": "5", "APP_SECRET": "test-secret", "PYTHONUTF8": "1"})
     if kind == "cpp":
         cmd = [os.path.join(build, "lambda_server.exe" if os.name == "nt" else "lambda_server")]

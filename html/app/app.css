@@ -1,0 +1,38 @@
+/* デモのアプリ（html/lpr/、html/pano3d/）で共通の見た目。色だけ各ページの --accent で変える */
+:root { --accent: #1a5fb4; --bg: #f5f6f8; --line: #dde1e6; --muted: #6b7280; }
+* { box-sizing: border-box; }
+body { font-family: system-ui, "Hiragino Sans", "Yu Gothic UI", sans-serif; margin: 0; background: var(--bg); color: #1f2328; }
+header { background: var(--accent); color: #fff; padding: 12px 24px; display: flex; align-items: center; gap: 16px; }
+header h1 { font-size: 18px; margin: 0; flex: 1; }
+header .who { font-size: 13px; opacity: .9; }
+header button { background: transparent; color: #fff; border: 1px solid rgba(255,255,255,.6); }
+main { max-width: 1000px; margin: 24px auto; padding: 0 16px; }
+.card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; margin-bottom: 18px; }
+.card h2 { font-size: 16px; margin: 0 0 12px; }
+.card h2.bar { display: flex; align-items: center; gap: 8px; }
+.card h2.bar > span:first-child { flex: 1; }
+.card h2.bar button { font-size: 14px; font-weight: normal; }
+button { font: inherit; padding: 7px 14px; border-radius: 6px; border: 1px solid var(--line); background: #fff; cursor: pointer; }
+button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+button:disabled { opacity: .5; cursor: default; }
+input[type=text], input[type=password], input[type=number] { font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; }
+label { margin-right: 14px; font-size: 14px; }
+.muted { color: var(--muted); font-size: 13px; }
+.err { color: #c4302b; }
+progress { width: 100%; height: 14px; margin-top: 10px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { border-bottom: 1px solid var(--line); padding: 7px 8px; text-align: left; }
+th { color: var(--muted); font-weight: 600; }
+tr.sel { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+tbody tr { cursor: pointer; }
+.st { font-weight: 600; } .st-SUCCEEDED { color: #18794e; } .st-FAILED, .st-CANCELLED { color: #c4302b; } .st-RUNNING, .st-STARTING { color: var(--accent); }
+pre { background: #f6f8fa; padding: 10px; max-height: 220px; overflow: auto; font-size: 12px; white-space: pre-wrap; border-radius: 6px; }
+/* ログイン画面 */
+.login { max-width: 420px; margin: 70px auto; }
+.login .card { padding: 28px; }
+.login h1 { font-size: 21px; margin: 0 0 4px; color: var(--accent); }
+.login input { width: 100%; margin: 6px 0; }
+.login button { width: 100%; margin-top: 8px; padding: 10px; }
+.login .or { text-align: center; margin: 16px 0 6px; color: var(--muted); font-size: 13px; }
+.drop { border: 2px dashed var(--line); border-radius: 10px; padding: 22px; text-align: center; color: var(--muted); }
+.drop.over { border-color: var(--accent); color: var(--accent); }

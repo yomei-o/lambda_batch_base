@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>360° 動画から 3D マップ</title>
+<link rel="stylesheet" href="../app/app.css">
+<style>
+  :root { --accent: #5b3cc4; }
+  #opts { margin-top: 12px; line-height: 2.2; }
+  #opts input[type=number] { width: 70px; }
+  .stages { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0; }
+  .stages span { font-size: 12px; padding: 3px 8px; border-radius: 10px; background: #eef0f3; color: var(--muted); }
+  .stages span.done { background: #dcfce7; color: #166534; }
+  .stages span.now { background: var(--accent); color: #fff; }
+  a.view { text-decoration: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>360° 動画から 3D マップ</h1>
+  <span class="who"><span id="who"></span>（<span id="company"></span>）</span>
+  <button id="btnLogout">ログアウト</button>
+</header>
+<main>
+  <p id="noCompany" class="card err" hidden>会社に登録されていません。会社の管理者に、このアカウントを会社のメンバーに追加してもらってください。</p>
+  <div id="work" hidden></div>
+  <div id="opts" hidden>
+    <label><input type="radio" name="kind" value="0" checked> 360°</label>
+    <label><input type="radio" name="kind" value="1"> VR180（前半分だけ）</label><br>
+    <label><input type="checkbox" id="dense" checked> 細かい点群も作る（時間がかかる。切ると写真で歩くだけ）</label><br>
+    <label>切り出す枚数 <input type="number" id="fps" value="3" min="0.5" max="10" step="0.5"> 枚/秒</label>
+  </div>
+</main>
+<script src="../app/lbb_app.js"></script>
+<script>
+const {$, esc, statusText, DONE} = LBB;
+// pano3d.sh が "== <名前>" で出す段階
+const STAGES = [["extract frames", "コマ切り出し"], ["pano2rig", "視点に展開"], ["feature_extractor", "特徴点"],
+                ["sequential_matcher", "対応づけ"], ["global_mapper", "位置合わせ"], ["patch_match_stereo", "深度推定"],
+                ["stereo_fusion", "点群"], ["ply2scene", "地図に変換"]];
+const viewerUrl = (id) => "viewer.html?job=" + encodeURIComponent(id);
+const viewBtn = (id) => `<a class="view" href="${viewerUrl(id)}"><button class="primary">3D で見る</button></a>`;
+
+(async () => {
+  const config = await LBB.mainPage("/html/pano3d/login.html");
+  if (!config || !config.company) return;
+  if (!config.types.pano3d) { $("work").innerHTML = '<p class="card err">このサーバに pano3d の解析がありません</p>'; return; }
+  LBB.projectApp({
+    kind: "pano3d", type: "pano3d", noun: "動画", accept: "video/mp4,.mp4", acceptText: "360° の mp4、正距円筒図法、H.264", optsEl: $("opts"),
+    note: "歩きながら撮った 1〜3 分の動画が向いています。地図づくりは AWS Batch の GPU（COLMAP）で、1 本ずつ別の GPU マシンが並行して行います。" +
+          "GPU の起動に数分、1 分の動画でおよそ 20〜40 分かかります。見るのはブラウザだけ（WebAssembly、GPU 不要）です。",
+    params: () => ({vr180: document.querySelector("input[name=kind]:checked").value, dense: $("dense").checked ? "1" : "0",
+                    fps: String(+$("fps").value || 3), stride: "4"}),
+    rowButtons: (j) => j.status === "SUCCEEDED" ? viewBtn(j.job_id) : "",
+    pollMs: 8000,
+    detail,
+  });
+})();
+
+async function detail(j, st, d) {
+  const log = st.log || "";
+  const started = [...log.matchAll(/^== (.+?)$/gm)].map((m) => m[1]).filter((s) => !/ done in /.test(s));
+  const finished = [...log.matchAll(/^== (.+) done in (\d+) s$/gm)].map((m) => m[1]);
+  const now = started.length ? started[started.length - 1] : "";
+  let h = `<h2>${esc(j.filename)}</h2><p>状態: <span class="st st-${esc(j.status)}">${esc(statusText[j.status] || j.status)}</span> ${esc(j.message)}`;
+  if (j.status === "SUCCEEDED") h += " " + viewBtn(j.job_id);
+  h += "</p>";
+  if (["RUNNING", "SUCCEEDED", "FAILED"].includes(j.status)) {
+    const skip = j.params && j.params.dense === "0" ? ["patch_match_stereo", "stereo_fusion"] : [];
+    h += '<div class="stages">' + STAGES.filter(([k]) => !skip.includes(k)).map(([k, t]) =>
+      `<span class="${finished.includes(k) ? "done" : (k === now && j.status === "RUNNING" ? "now" : "")}">${t}</span>`).join("") + "</div>";
+  }
+  if (["SUBMITTED", "PENDING", "RUNNABLE", "STARTING"].includes(j.status))
+    h += '<p class="muted">GPU のマシンを起動しています（数分かかります）…</p>';
+  const pn = /panoramas: (\d+)/.exec(log);
+  if (pn) h += `<p class="muted">撮影位置 ${pn[1]} か所</p>`;
+  if (j.status !== "SUCCEEDED") h += `<details><summary class="muted">ログ</summary><pre>${esc(log.slice(-4000))}</pre></details>`;
+  d.innerHTML = h;
+}
+</script>
+</body>
+</html>

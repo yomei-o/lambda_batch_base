@@ -140,6 +140,7 @@ ADMIN_PASSWORD=pw PORT=8000 WORKER_CMD="python batch/python/batch_worker.py --sp
 python tests/test_e2e_local.py     # C++/Python サーバ × C++/Python ワーカーの 4 通りで、アップロード〜解析〜ダウンロード
 python tests/test_oauth_mock.py    # 偽の認可サーバで OAuth（ブラウザ・チケット・state の再利用拒否）を両サーバで
 python tests/test_adapter.py       # 偽の Lambda Runtime API で lambda-adapter（v1/v2、Cookie、バイナリ、偽装ヘッダ）
+python tests/test_html_oauth.py    # 画面の「Safieアカウントでログイン」をブラウザ（Playwright）で押す
 python tests/test_sigv4.py         # SigV4: C++ と Python が一致
 python tests/sigv4_vs_botocore.py  # SigV4: Python と botocore が一致
 ```

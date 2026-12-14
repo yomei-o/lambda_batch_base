@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>object API テスト - OAuth</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone@7.25.9/babel.min.js"></script>
+    <style>
+        body { background-color: #f9fafb; }
+    </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+var base_url = "";
+function println(src)
+{
+ alert(src);
+}
+async function postJSON(url,data,header)
+{
+ var result = "";
+ if (base_url != "") {
+  url=base_url+url;
+ }
+ try {
+  var request = {
+    method: "POST",
+    headers : {
+   "Content-Type": "application/json",
+    },
+    body : data,
+  };
+  if (header != null)request["headers"] = header;
+  const response = await fetch(url,request);
+  result = await response.text();
+ }
+ catch (error) {
+ }
+ return result;
+}
+// Bearer トークンを付けて object/user API を呼ぶ。生のレスポンス文字列を返す。
+async function callApi(path,obj,token)
+{
+ var str = JSON.stringify(obj);
+ var headers = new Object();
+ headers["Content-Type"] = "application/json";
+ if (token != null && token != "") {
+  headers["Authorization"] = "Bearer " + token;
+ }
+ var res = await postJSON(path, str, headers);
+ return res;
+}
+    const { useState, useEffect, useCallback } = React;
+    // セッション値はそのまま全部表示する（切り替わったかが分かるように）
+    const tokenText = (t) => (t ? t : "(なし)");
+    const Card = ({ title, children }) => (
+        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 space-y-4">
+            <h2 className="text-lg font-semibold text-gray-900">{title}</h2>
+            {children}
+        </div>
+    );
+    const Field = ({ label, value, onChange, placeholder }) => (
+        <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">{label}</label>
+            <input
+                type="text"
+                className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                placeholder={placeholder}
+                value={value}
+                onChange={(e) => onChange(e.target.value)}
+            />
+        </div>
+    );
+    const Btn = ({ onClick, disabled, color, children }) => (
+        <button
+            type="button"
+            onClick={onClick}
+            disabled={disabled}
+            className={"px-4 py-2 rounded-md text-sm font-medium text-white transition-colors " +
+                (disabled ? "bg-gray-400 cursor-not-allowed" : color)}
+        >
+            {children}
+        </button>
+    );
+    const App = () => {
+        // oauth_done.html が sessionStorage に入れた値
+        const [email, setEmail] = useState("");
+        const [oauthToken, setOauthToken] = useState("");
+        // 実際に API 呼び出しに使うトークン
+        const [activeToken, setActiveToken] = useState("");
+        const [activeLabel, setActiveLabel] = useState("oauth");
+        // create_temp_session
+        const [tempUser, setTempUser] = useState("");
+        const [tempToken, setTempToken] = useState("");
+        // key,value ストア
+        const [kvKey, setKvKey] = useState("");
+        const [kvValue, setKvValue] = useState("");
+        const [kvRows, setKvRows] = useState([]);
+        const [kvTotal, setKvTotal] = useState(0);
+        const [busy, setBusy] = useState(false);
+        const [lastReq, setLastReq] = useState("");
+        const [lastRes, setLastRes] = useState("");
+        useEffect(() => {
+            // ?session=xxxx で渡された一時セッションを sessionStorage に保存して使う。
+            // create_temp_session で発行したトークンを一時ユーザに渡すための入口。
+            const params = new URLSearchParams(window.location.search);
+            const q = params.get("session") || "";
+            if (q) {
+                sessionStorage.setItem("temp_access_token", q);
+            }
+            const e = sessionStorage.getItem("email") || "";
+            const t = sessionStorage.getItem("access_token") || "";
+            const tt = sessionStorage.getItem("temp_access_token") || "";
+            setEmail(e);
+            setOauthToken(t);
+            setTempToken(tt);
+            // URL で渡された場合と、OAuth トークンが無い場合は一時トークンを使う
+            if (q || (!t && tt)) {
+                setActiveToken(tt);
+                setActiveLabel("temp");
+            } else {
+                setActiveToken(t);
+                setActiveLabel("oauth");
+            }
+        }, []);
+        // API を1回呼んで JSON を返し、リクエスト/レスポンスをログに出す
+        const call = useCallback(async (path, body, token) => {
+            setBusy(true);
+            setLastReq(path + "\n" + JSON.stringify(body, null, 2));
+            try {
+                const raw = await callApi(path, body, token);
+                setLastRes(raw);
+                try {
+                    return JSON.parse(raw);
+                } catch (err) {
+                    return { status: "fail", error: "invalid json" };
+                }
+            } finally {
+                setBusy(false);
+            }
+        }, []);
+        const reloadKv = useCallback(async (token) => {
+            const r = await call("/api/object/v0/kv_list", { skip: 0, limit: 100 }, token);
+            if (r && r.status === "success") {
+                setKvRows(r.kv_list || []);
+                setKvTotal(r.total_count || 0);
+            } else {
+                setKvRows([]);
+                setKvTotal(0);
+            }
+        }, [call]);
+        const onCreateTemp = async () => {
+            const r = await call("/api/object/v0/create_temp_session", { user: tempUser }, activeToken);
+            if (r && r.status === "success") {
+                setTempToken(r.access_token);
+                sessionStorage.setItem("temp_access_token", r.access_token);
+            } else {
+                setTempToken("");
+            }
+        };
+        const switchToken = (which) => {
+            if (which === "temp") {
+                setActiveToken(tempToken);
+                setActiveLabel("temp");
+            } else {
+                setActiveToken(oauthToken);
+                setActiveLabel("oauth");
+            }
+            setKvRows([]);
+            setKvTotal(0);
+        };
+        const onKvSet = async () => {
+            await call("/api/object/v0/kv_set", { key: kvKey, value: kvValue }, activeToken);
+            await reloadKv(activeToken);
+        };
+        const onKvGet = async () => {
+            const r = await call("/api/object/v0/kv_get", { key: kvKey }, activeToken);
+            if (r && r.status === "success") {
+                setKvValue(r.value == null ? "" : r.value);
+            }
+        };
+        const onKvDelete = async () => {
+            await call("/api/object/v0/kv_delete", { key: kvKey }, activeToken);
+            await reloadKv(activeToken);
+        };
+        // 一時ユーザに渡す URL（このページ自身に ?session= を付けたもの）
+        const tempUrl = tempToken
+            ? window.location.origin + window.location.pathname +
+              "?session=" + encodeURIComponent(tempToken)
+            : "";
+        return (
+            <div className="max-w-5xl mx-auto py-10 px-4 space-y-6">
+                <div>
+                    <h1 className="text-2xl font-extrabold text-gray-900">object API テスト</h1>
+                    <p className="text-sm text-gray-500 mt-1">
+                        OAuth 認証後のセッションで create_temp_session と key,value ストアを試します。
+                    </p>
+                </div>
+                <Card title="1. ログイン状態">
+                    <dl className="text-sm space-y-1">
+                        <div className="flex gap-2">
+                            <dt className="w-40 shrink-0 text-gray-500">email</dt>
+                            <dd className="font-mono text-gray-900 break-all">{email || "(なし)"}</dd>
+                        </div>
+                        <div className="flex gap-2">
+                            <dt className="w-40 shrink-0 text-gray-500">oauth token</dt>
+                            <dd className="font-mono text-gray-900 break-all">{tokenText(oauthToken)}</dd>
+                        </div>
+                        <div className="flex gap-2">
+                            <dt className="w-40 shrink-0 text-gray-500">一時トークン</dt>
+                            <dd className="font-mono text-gray-900 break-all">{tokenText(tempToken)}</dd>
+                        </div>
+                        <div className="flex gap-2">
+                            <dt className="w-40 shrink-0 text-gray-500">使用中のトークン</dt>
+                            <dd className="font-mono font-semibold text-gray-900 break-all">
+                                {activeLabel} / {tokenText(activeToken)}
+                            </dd>
+                        </div>
+                    </dl>
+                    {!oauthToken && !tempToken && (
+                        <div className="bg-yellow-50 border border-yellow-200 text-yellow-800 p-3 rounded-md text-sm">
+                            sessionStorage にトークンがありません。
+                            <a href="/api/auth/safie" className="underline font-medium ml-1">
+                                Safie でログイン
+                            </a>
+                            してからこのページに戻ってください。
+                        </div>
+                    )}
+                    <div className="flex gap-2">
+                        <Btn onClick={() => switchToken("oauth")} disabled={busy || !oauthToken}
+                             color="bg-gray-600 hover:bg-gray-700">
+                            OAuth トークンを使う
+                        </Btn>
+                        <Btn onClick={() => switchToken("temp")} disabled={busy || !tempToken}
+                             color="bg-gray-600 hover:bg-gray-700">
+                            一時トークンを使う
+                        </Btn>
+                    </div>
+                </Card>
+                <Card title="2. create_temp_session">
+                    <p className="text-sm text-gray-500">
+                        指定したユーザを自分と同じ company フォルダに参加させ、24時間有効な一時セッションを発行します。
+                    </p>
+                    <Field label="ユーザ名 (メールアドレス)" value={tempUser} onChange={setTempUser}
+                           placeholder="guest@example.com" />
+                    <div className="flex gap-2 items-center flex-wrap">
+                        <Btn onClick={onCreateTemp} disabled={busy || !tempUser}
+                             color="bg-blue-600 hover:bg-blue-700">
+                            {busy ? "実行中..." : "一時セッションを作成"}
+                        </Btn>
+                        {tempToken && (
+                            <span className="font-mono text-sm text-green-700 break-all">{tokenText(tempToken)}</span>
+                        )}
+                        {tempToken && (
+                            <a href={tempUrl} target="_blank" rel="noreferrer"
+                               className="text-sm text-blue-600 underline">
+                                このセッションでテストページを開く
+                            </a>
+                        )}
+                    </div>
+                    {tempToken && (
+                        <div>
+                            <div className="text-sm font-medium text-gray-700 mb-1">
+                                一時ユーザに渡す URL
+                            </div>
+                            <pre className="bg-gray-100 rounded-md p-3 text-xs whitespace-pre-wrap break-all">{tempUrl}</pre>
+                        </div>
+                    )}
+                </Card>
+                <Card title="3. key,value ストア (company フォルダ)">
+                    <p className="text-sm text-gray-500">
+                        list は値を返さずサイズ (バイト数) だけ返します。中身は get で取得してください。
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <Field label="key" value={kvKey} onChange={setKvKey} placeholder="my_key" />
+                        <Field label="value" value={kvValue} onChange={setKvValue} placeholder="my_value" />
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                        <Btn onClick={onKvSet} disabled={busy || !kvKey}
+                             color="bg-blue-600 hover:bg-blue-700">set</Btn>
+                        <Btn onClick={onKvGet} disabled={busy || !kvKey}
+                             color="bg-green-600 hover:bg-green-700">get</Btn>
+                        <Btn onClick={onKvDelete} disabled={busy || !kvKey}
+                             color="bg-red-600 hover:bg-red-700">delete</Btn>
+                        <Btn onClick={() => reloadKv(activeToken)} disabled={busy}
+                             color="bg-gray-600 hover:bg-gray-700">list を再取得</Btn>
+                    </div>
+                    <div className="text-sm text-gray-500">total_count: {kvTotal}</div>
+                    <div className="overflow-x-auto border border-gray-200 rounded-md">
+                        <table className="min-w-full text-sm">
+                            <thead className="bg-gray-50">
+                                <tr>
+                                    <th className="px-3 py-2 text-left font-medium text-gray-600">key</th>
+                                    <th className="px-3 py-2 text-left font-medium text-gray-600">size</th>
+                                    <th className="px-3 py-2 text-left font-medium text-gray-600">updated_by</th>
+                                    <th className="px-3 py-2 text-left font-medium text-gray-600">updated_at</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {kvRows.length === 0 && (
+                                    <tr>
+                                        <td colSpan="4" className="px-3 py-3 text-gray-400">
+                                            (なし)
+                                        </td>
+                                    </tr>
+                                )}
+                                {kvRows.map((row, i) => (
+                                    <tr key={i} className="border-t border-gray-100">
+                                        <td className="px-3 py-2 font-mono text-gray-900">{row.key}</td>
+                                        <td className="px-3 py-2 font-mono text-gray-600">{row.size}</td>
+                                        <td className="px-3 py-2 text-gray-600">{row.updated_by}</td>
+                                        <td className="px-3 py-2 text-gray-600">{row.updated_at}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </Card>
+                <Card title="4. 通信ログ">
+                    <div>
+                        <div className="text-sm font-medium text-gray-700 mb-1">Request</div>
+                        <pre className="bg-gray-100 rounded-md p-3 text-xs overflow-x-auto">{lastReq}</pre>
+                    </div>
+                    <div>
+                        <div className="text-sm font-medium text-gray-700 mb-1">Response</div>
+                        <pre className="bg-gray-100 rounded-md p-3 text-xs overflow-x-auto">{lastRes}</pre>
+                    </div>
+                </Card>
+            </div>
+        );
+    };
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+</script>
+</body>
+</html>

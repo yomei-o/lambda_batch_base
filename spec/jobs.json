@@ -1,0 +1,52 @@
+{
+  "_comment": [
+    "解析ジョブの種類。サーバ（C++/Python）とワーカー（C++/Python）が同じこのファイルを読む。",
+    "steps は順に実行するコマンド。シェルは通さず argv のまま実行する。",
+    "置き換え: {input}=入力ファイル {out}=出力フォルダ {work}=作業フォルダ {job_id}",
+    "          {パラメータ名}=params の値（無ければ default） ${ENV}=ワーカーの環境変数",
+    "builtin は外部コマンドを使わずワーカー自身が行う処理（probe）。",
+    "パラメータの値は pattern に合うものだけ受け付ける（既定は英数字と . _ : - で 64 文字まで）。"
+  ],
+  "types": {
+    "probe": {
+      "title": "ファイル情報（サイズ・SHA-256・種類）",
+      "builtin": "probe",
+      "params": {}
+    },
+    "frames": {
+      "title": "動画から静止画を切り出す（ffmpeg）",
+      "params": {
+        "fps": {"default": "1", "pattern": "^[0-9]+(\\.[0-9]+)?$", "title": "1 秒あたりの枚数"}
+      },
+      "steps": [
+        ["mkdir", "{out}/frames"],
+        ["ffmpeg", "-hide_banner", "-nostdin", "-y", "-i", "{input}", "-vf", "fps={fps}", "-q:v", "2", "{out}/frames/%06d.jpg"]
+      ]
+    },
+    "colmap": {
+      "title": "COLMAP で 3 次元復元",
+      "params": {
+        "fps": {"default": "2", "pattern": "^[0-9]+(\\.[0-9]+)?$", "title": "切り出す枚数/秒"},
+        "quality": {"default": "medium", "pattern": "^(low|medium|high|extreme)$", "title": "品質"},
+        "use_gpu": {"default": "0", "pattern": "^[01]$", "title": "GPU を使う"}
+      },
+      "steps": [
+        ["mkdir", "{work}/images"],
+        ["ffmpeg", "-hide_banner", "-nostdin", "-y", "-i", "{input}", "-vf", "fps={fps}", "-q:v", "2", "{work}/images/%06d.jpg"],
+        ["colmap", "automatic_reconstructor", "--workspace_path", "{out}", "--image_path", "{work}/images",
+         "--quality", "{quality}", "--use_gpu", "{use_gpu}"]
+      ]
+    },
+    "plate": {
+      "title": "ナンバープレート認識",
+      "params": {
+        "fps": {"default": "2", "pattern": "^[0-9]+(\\.[0-9]+)?$", "title": "切り出す枚数/秒"}
+      },
+      "steps": [
+        ["mkdir", "{work}/frames"],
+        ["ffmpeg", "-hide_banner", "-nostdin", "-y", "-i", "{input}", "-vf", "fps={fps}", "-q:v", "2", "{work}/frames/%06d.jpg"],
+        ["${PLATE_CMD}", "{work}/frames", "{out}/plates.json"]
+      ]
+    }
+  }
+}

@@ -1,0 +1,9 @@
+*.local.*
+secrets/
+build/
+run/
+__pycache__/
+*.pyc
+*.db
+data/
+python/data/

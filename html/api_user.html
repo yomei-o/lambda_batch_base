@@ -1,0 +1,108 @@
+<html>
+<meta charset="utf-8">
+<link href="tabulator.css" rel="stylesheet">
+<script type="text/javascript" src="tabulator.js"></script>
+<body>
+
+<h3>1.tabulator test</h3>
+<div id="div1">div1</div>
+<br/>
+
+<h3>2.hello api</h3>
+<button id="button2">click</button><br/>
+Response<br/>
+<textarea id="textarea2_2" rows="5" cols="60"></textarea><br/>
+<br/>
+
+<h3>3.login api</h3>
+ID<input type="text" id="input3_1" /><br/>
+PASS<input type="text" id="input3_2" /><br/>
+<button id="button3">login</button>
+<button id="button3_oauth">Safieアカウントでログイン</button>
+<button id="button3_logout">logout</button><br/>
+
+Request<br/>
+<textarea id="textarea3_1" rows="5" cols="60"></textarea><br/>
+Response<br/>
+<textarea id="textarea3_2" rows="5" cols="60"></textarea><br/>
+<br/>
+
+<h3>4.user list</h3>
+SKIP<input type="text" id="input4_1" /><br/>
+LIMIT<input type="text" id="input4_2" /><br/>
+COMPANY<input type="text" id="input4_3" /><br/>
+<button id="button4">get</button><br/>
+<div id="div4">div4</div>
+<br/>
+
+<h3>5.add user</h3>
+
+USER<input type="text" id="input5_1" /><br/>
+PASS<input type="text" id="input5_2" /><br/>
+COMPANY<input type="text" id="input5_3" /><br/>
+Type<select id="select5" value="user">
+  <option value="user">user</option>
+  <option value="admin">admin</option>
+  <option value="super">super</option>
+</select><br/>
+<button id="button5">add</button><br/>
+Request<br/>
+<textarea id="textarea5_1" rows="5" cols="60"></textarea><br/>
+Response<br/>
+<textarea id="textarea5_2" rows="5" cols="60"></textarea><br/>
+<br/>
+
+
+<h3>6. delete user</h3>
+USER<input type="text" id="input6" /><br/>
+<button id="button6">del</button><br/>
+Request<br/>
+<textarea id="textarea6_1" rows="5" cols="60"></textarea><br/>
+Response<br/>
+<textarea id="textarea6_2" rows="5" cols="60"></textarea><br/>
+<br/>
+
+<h3>7. check token</h3>
+<button id="button7">check token</button><br/>
+Request<br/>
+<textarea id="textarea7_1" rows="5" cols="60"></textarea><br/>
+Response<br/>
+<textarea id="textarea7_2" rows="5" cols="60"></textarea><br/>
+<br/>
+
+
+<h3>8.update user</h3>
+
+USER<input type="text" id="input8_1" /><br/>
+PASS<input type="text" id="input8_2" /><br/>
+Type<select id="select8" value="user">
+  <option value="user">user</option>
+  <option value="admin">admin</option>
+</select><br/>
+ENABLE<input type="text" id="input8_3" /><br/>
+COMPANY<input type="text" id="input8_4" /><br/>
+<button id="button8">update</button><br/>
+Request<br/>
+<textarea id="textarea8_1" rows="5" cols="60"></textarea><br/>
+Response<br/>
+<textarea id="textarea8_2" rows="5" cols="60"></textarea><br/>
+<br/>
+
+<h3>9.session listall (super only)</h3>
+SKIP<input type="text" id="input9_1" /><br/>
+LIMIT<input type="text" id="input9_2" /><br/>
+<button id="button9">get</button><br/>
+Request<br/>
+<textarea id="textarea9_1" rows="5" cols="60"></textarea><br/>
+Response<br/>
+<textarea id="textarea9_2" rows="5" cols="60"></textarea><br/>
+<div id="div9">div9</div>
+<br/>
+
+<script src="oauth_login.js"></script>
+<script src="api_user.js"></script>
+</body>
+</html>
+
+
+

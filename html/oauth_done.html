@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ログイン完了</title>
+<style>
+  body { font-family: sans-serif; background: #f0f2f5; display: flex; justify-content: center;
+         align-items: center; height: 100vh; margin: 0; }
+  .box { background: #fff; padding: 40px 48px; border-radius: 10px; box-shadow: 0 4px 10px rgba(0,0,0,.1);
+         text-align: center; max-width: 420px; }
+</style>
+</head>
+<body>
+<div class="box">
+  <h2 id="title">ログインしました</h2>
+  <p id="msg"></p>
+</div>
+<script>
+// サーバは /api/auth/safie/callback から #access_token=...&user=...&return=... を付けてここへ送る。
+// フラグメントはサーバのログに残らない。
+(function () {
+  var h = new URLSearchParams(location.hash.slice(1));
+  var token = h.get("access_token") || "";
+  var user = h.get("user") || "";
+  var ret = h.get("return") || "";
+  var ticket = h.get("ticket") === "1";
+  history.replaceState(null, "", location.pathname);  // アドレス欄から token を消す
+  if (ticket) {
+    document.getElementById("msg").textContent =
+      "アプリに戻ってください（このタブは閉じてかまいません）。";
+    return;
+  }
+  if (!token) {
+    document.getElementById("title").textContent = "ログインできませんでした";
+    document.getElementById("msg").textContent = h.get("error") || "";
+    return;
+  }
+  sessionStorage.setItem("access_token", token);
+  sessionStorage.setItem("email", user);
+  // 戻り先は同じサイトのパスだけ
+  if (!/^\/[A-Za-z0-9_\-./]*$/.test(ret) || ret.indexOf("//") >= 0) ret = "/html/index.html";
+  document.getElementById("msg").textContent = user;
+  setTimeout(function () { location.replace(ret); }, 300);
+})();
+</script>
+</body>
+</html>

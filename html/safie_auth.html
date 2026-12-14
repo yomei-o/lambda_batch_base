@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ログイン</title>
+<style>
+  body { font-family: Arial, sans-serif; background: #f0f2f5; display: flex; justify-content: center;
+         align-items: center; height: 100vh; margin: 0; }
+  .box { text-align: center; background: #fff; padding: 60px; border-radius: 10px;
+         box-shadow: 0 4px 10px rgba(0,0,0,.1); width: 300px; }
+  .login-button { display: inline-block; padding: 12px 24px; background: #00A2AD; color: #fff;
+         text-decoration: none; border-radius: 50px; margin-top: 30px; }
+  .login-button:hover { background: #008790; }
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>ログイン</h1>
+  <a id="go" href="/api/auth/safie-auth" class="login-button">Safieアカウントでログイン</a>
+</div>
+<script>
+// ?return=/html/xxx.html があれば、ログイン後にそこへ戻る
+var r = new URLSearchParams(location.search).get("return");
+if (r) document.getElementById("go").href = "/api/auth/safie-auth?return=" + encodeURIComponent(r);
+</script>
+</body>
+</html>

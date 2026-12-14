@@ -1,0 +1,119 @@
+<html>
+<meta charset="utf-8">
+<link href="tabulator.css" rel="stylesheet">
+<script type="text/javascript" src="tabulator.js"></script>
+<body>
+
+<h3>1.tabulator test</h3>
+<div id="div1">div1</div>
+<br/>
+
+<h3>2.hello api</h3>
+<button id="button2">click</button><br/>
+Response<br/>
+<textarea id="textarea2_2" rows="5" cols="60"></textarea><br/>
+<br/>
+
+<h3>3.login api</h3>
+ID<input type="text" id="input3_1" /><br/>
+PASS<input type="text" id="input3_2" /><br/>
+<button id="button3">login</button>
+<button id="button3_oauth">Safieアカウントでログイン</button>
+<button id="button3_logout">logout</button><br/>
+
+Request<br/>
+<textarea id="textarea3_1" rows="5" cols="60"></textarea><br/>
+Response<br/>
+<textarea id="textarea3_2" rows="5" cols="60"></textarea><br/>
+<br/>
+
+<h3>4.object listall</h3>
+SKIP<input type="text" id="input4_1" /><br/>
+LIMIT<input type="text" id="input4_2" /><br/>
+<button id="button4">get</button><br/>
+<div id="div4">div4</div>
+<br/>
+
+<h3>5.object list</h3>
+SKIP<input type="text" id="input5_1" /><br/>
+LIMIT<input type="text" id="input5_2" /><br/>
+GUID<input type="text" id="input5_3" /><br/>
+<button id="button5">get</button><br/>
+<div id="div5">div5</div>
+<br/>
+
+<h3>6.add object</h3>
+
+GUID<input type="text" id="input6_1" /><br/>
+ParentGUID<input type="text" id="input6_2" /><br/>
+Type<select id="select6" value="folder">
+  <option value="folder">folder</option>
+  <option value="item">item</option>
+</select><br/>
+SubType<input type="text" id="input6_3" /><br/>
+Enable<input type="text" id="input6_4" /><br/>
+
+<button id="button6">add</button><br/>
+Request<br/>
+<textarea id="textarea6_1" rows="5" cols="60"></textarea><br/>
+Response<br/>
+<textarea id="textarea6_2" rows="5" cols="60"></textarea><br/>
+<br/>
+
+
+<h3>7. delete object</h3>
+GUID<input type="text" id="input7_1" /><br/>
+<button id="button7">del</button><br/>
+Request<br/>
+<textarea id="textarea7_1" rows="5" cols="60"></textarea><br/>
+Response<br/>
+<textarea id="textarea7_2" rows="5" cols="60"></textarea><br/>
+<br/>
+
+
+<h3>8.update object</h3>
+
+GUID<input type="text" id="input8_1" /><br/>
+ENABLE<input type="text" id="input8_2" /><br/>
+Role<input type="text" id="input8_3" /><br/>
+Name<input type="text" id="input8_4" /><br/>
+Memo<input type="text" id="input8_5" /><br/>
+Val0<input type="text" id="input8_6" /><br/>
+Val1<input type="text" id="input8_7" /><br/>
+Val2<input type="text" id="input8_8" /><br/>
+Val3<input type="text" id="input8_9" /><br/>
+<button id="button8">update</button><br/>
+Request<br/>
+<textarea id="textarea8_1" rows="5" cols="60"></textarea><br/>
+Response<br/>
+<textarea id="textarea8_2" rows="5" cols="60"></textarea><br/>
+<br/>
+
+<h3>9.change company</h3>
+
+GUID<input type="text" id="input9_1" /><br/>
+EMAIL<input type="text" id="input9_2" /><br/>
+<button id="button9">update</button><br/>
+Request<br/>
+<textarea id="textarea9_1" rows="5" cols="60"></textarea><br/>
+Response<br/>
+<textarea id="textarea9_2" rows="5" cols="60"></textarea><br/>
+<br/>
+
+
+<h3>10.create temp session</h3>
+USER<input type="text" id="input10_1" /><br/>
+<button id="button10">create</button><br/>
+Request<br/>
+<textarea id="textarea10_1" rows="5" cols="60"></textarea><br/>
+Response<br/>
+<textarea id="textarea10_2" rows="5" cols="60"></textarea><br/>
+<br/>
+
+<script src="oauth_login.js"></script>
+<script src="api_object.js"></script>
+</body>
+</html>
+
+
+

@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lambda_batch_base</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 960px; margin: 24px auto; padding: 0 16px; color: #222; }
+  h1 { font-size: 22px; } h2 { font-size: 17px; margin-top: 28px; border-bottom: 1px solid #ddd; padding-bottom: 4px; }
+  button { padding: 6px 12px; margin: 2px; cursor: pointer; }
+  input, select { padding: 5px; margin: 2px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  td, th { border: 1px solid #ddd; padding: 4px 6px; text-align: left; vertical-align: top; }
+  .muted { color: #777; font-size: 13px; }
+  progress { width: 100%; height: 16px; }
+  pre { background: #f6f6f6; padding: 8px; max-height: 260px; overflow: auto; font-size: 12px; white-space: pre-wrap; }
+  .st-SUCCEEDED { color: #18794e; } .st-FAILED, .st-CANCELLED { color: #c4302b; } .st-RUNNING { color: #1a5fb4; }
+</style>
+</head>
+<body>
+<h1>lambda_batch_base</h1>
+<p class="muted">大きなファイルを S3 に直接アップロードして、AWS Batch で解析します（ローカルでは同じ API がディスクとローカルのワーカーで動きます）。</p>
+
+<div id="login">
+  <h2>ログイン</h2>
+  <input id="user" placeholder="user"> <input id="pass" type="password" placeholder="password">
+  <button id="btnLogin">ログイン</button>
+  <button id="btnOauth">Safieアカウントでログイン</button>
+  <span id="loginMsg" class="muted"></span>
+</div>
+
+<div id="main" style="display:none">
+  <p><span id="who"></span> <button id="btnLogout">ログアウト</button> <span id="cfg" class="muted"></span></p>
+
+  <h2>アップロード</h2>
+  <input type="file" id="file"> <button id="btnUpload">アップロード</button> <button id="btnCancelUp" disabled>中止</button>
+  <progress id="prog" value="0" max="1"></progress>
+  <div id="upMsg" class="muted"></div>
+  <table id="uploads"><thead><tr><th>ファイル</th><th>サイズ</th><th>状態</th><th>日時 (UTC)</th><th></th></tr></thead><tbody></tbody></table>
+
+  <h2>ジョブ</h2>
+  <div id="submitBox" class="muted">上の一覧からファイルの「解析」を押してください。</div>
+  <table id="jobs"><thead><tr><th>ジョブ</th><th>種類</th><th>状態</th><th>メッセージ</th><th>日時 (UTC)</th><th></th></tr></thead><tbody></tbody></table>
+  <div id="detail"></div>
+</div>
+
+<p class="muted" style="margin-top:40px">
+  ほかのページ: <a href="api_user.html">api_user</a> / <a href="api_object.html">api_object</a> /
+  <a href="api_hello.html">api_hello</a> / <a href="admin_login.html">admin</a>
+</p>
+
+<script src="oauth_login.js"></script>
+<script>
+"use strict";
+let token = sessionStorage.getItem("access_token") || "";
+let config = null;
+let cancelUpload = false;
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const fmtSize = (n) => n >= 1 << 30 ? (n / (1 << 30)).toFixed(2) + " GB" : n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + " MB" : n + " B";
+
+async function api(path, body) {
+  const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "Authorization": "Bearer " + token},
+                               body: JSON.stringify(body || {})});
+  const j = await r.json().catch(() => ({}));
+  if (j.status !== "success") throw new Error(j.message || ("HTTP " + r.status));
+  return j;
+}
+const batch = (name, body) => api("/api/batch/v0/" + name, body);
+
+async function start() {
+  if (!token) { $("login").style.display = ""; $("main").style.display = "none"; return; }
+  try { config = await batch("config"); }
+  catch (e) { token = ""; sessionStorage.removeItem("access_token"); $("loginMsg").textContent = e.message; return start(); }
+  $("login").style.display = "none"; $("main").style.display = "";
+  $("who").textContent = sessionStorage.getItem("email") || "";
+  $("cfg").textContent = "storage=" + config.storage + " runner=" + config.runner + " part=" + fmtSize(config.part_size);
+  refresh();
+}
+
+$("btnLogin").onclick = async () => {
+  try {
+    const r = await fetch("/api/user/v0/login", {method: "POST", headers: {"Content-Type": "application/json"},
+                          body: JSON.stringify({user: $("user").value, password: $("pass").value})}).then((r) => r.json());
+    if (r.status !== "success") throw new Error("ログインできません");
+    token = r.access_token; sessionStorage.setItem("access_token", token); sessionStorage.setItem("email", $("user").value);
+    start();
+  } catch (e) { $("loginMsg").textContent = e.message; }
+};
+$("btnOauth").onclick = () => { location.href = oauthLoginUrl("/html/index.html"); };
+$("btnLogout").onclick = () => { token = ""; oauthLogout(); start(); };
+
+// ---- アップロード: パートごとの presigned URL へ直接 PUT（4 本並列） ----
+async function putPart(url, blob) {
+  for (let i = 0; ; i++) {
+    try {
+      const r = await fetch(url, {method: "PUT", body: blob});
+      if (!r.ok) throw new Error("PUT HTTP " + r.status);
+      const etag = r.headers.get("ETag");
+      if (!etag) throw new Error("ETag が読めません（S3 の CORS で ExposeHeaders: ETag が必要）");
+      return etag;
+    } catch (e) {
+      if (i >= 3 || cancelUpload) throw e;
+      await new Promise((ok) => setTimeout(ok, 1000 * (1 + i * 2)));
+    }
+  }
+}
+
+$("btnUpload").onclick = async () => {
+  const f = $("file").files[0];
+  if (!f) return;
+  cancelUpload = false;
+  $("btnUpload").disabled = true; $("btnCancelUp").disabled = false;
+  let uid = null;
+  try {
+    const cr = await batch("upload_create", {filename: f.name, size: f.size});
+    uid = cr.upload_id;
+    const ps = cr.part_size, count = cr.part_count, etags = {};
+    let sent = 0;
+    const t0 = Date.now();
+    for (let s = 1; s <= count; s += 100) {
+      const nums = [];
+      for (let n = s; n <= Math.min(count, s + 99); n++) nums.push(n);
+      const urls = (await batch("upload_urls", {upload_id: uid, parts: nums})).urls;
+      let next = 0;
+      const worker = async () => {
+        while (next < nums.length) {
+          if (cancelUpload) throw new Error("中止しました");
+          const n = nums[next++];
+          const blob = f.slice((n - 1) * ps, Math.min(f.size, n * ps));
+          etags[n] = await putPart(urls[n], blob);
+          sent += blob.size;
+          $("prog").value = sent / f.size;
+          const mbps = sent / (1 << 20) / ((Date.now() - t0) / 1000);
+          $("upMsg").textContent = fmtSize(sent) + " / " + fmtSize(f.size) + "  (" + mbps.toFixed(1) + " MB/s)";
+        }
+      };
+      await Promise.all([worker(), worker(), worker(), worker()]);
+    }
+    const parts = Object.keys(etags).map(Number).sort((a, b) => a - b).map((n) => ({part: n, etag: etags[n]}));
+    await batch("upload_complete", {upload_id: uid, parts});
+    $("upMsg").textContent = "完了: " + f.name;
+  } catch (e) {
+    $("upMsg").textContent = "失敗: " + e.message;
+    if (uid) batch("upload_abort", {upload_id: uid}).catch(() => {});
+  } finally {
+    $("btnUpload").disabled = false; $("btnCancelUp").disabled = true;
+    refresh();
+  }
+};
+$("btnCancelUp").onclick = () => { cancelUpload = true; };
+
+// ---- 一覧 ----
+async function refresh() {
+  try {
+    const ups = (await batch("upload_list")).uploads;
+    $("uploads").tBodies[0].innerHTML = ups.map((u) =>
+      `<tr><td>${esc(u.filename)}</td><td>${fmtSize(u.size)}</td><td>${esc(u.status)}</td><td>${esc(u.created_at)}</td><td>` +
+      (u.status === "done" ? `<button onclick="showSubmit('${u.upload_id}','${esc(u.filename).replace(/'/g, "")}')">解析</button>` +
+                             `<button onclick="delUpload('${u.upload_id}')">削除</button>` : "") + `</td></tr>`).join("");
+    const jobs = (await batch("job_list")).jobs;
+    $("jobs").tBodies[0].innerHTML = jobs.map((j) =>
+      `<tr><td><a href="#" onclick="showJob('${j.job_id}');return false">${j.job_id.slice(0, 8)}</a></td><td>${esc(j.type)}</td>` +
+      `<td class="st-${esc(j.status)}">${esc(j.status)}</td><td>${esc(j.message)}</td><td>${esc(j.created_at)}</td><td>` +
+      (["SUCCEEDED", "FAILED", "CANCELLED"].includes(j.status) ? "" : `<button onclick="cancelJob('${j.job_id}')">中止</button>`) +
+      `</td></tr>`).join("");
+  } catch (e) { $("upMsg").textContent = e.message; }
+}
+
+function showSubmit(uid, name) {
+  const types = config.types;
+  let h = `<b>${esc(name)}</b> を解析: <select id="jtype">` +
+          Object.keys(types).map((k) => `<option value="${esc(k)}">${esc(types[k].title)}</option>`).join("") + `</select> <span id="jparams"></span>` +
+          ` <button id="btnSubmit">実行</button>`;
+  $("submitBox").innerHTML = h;
+  const renderParams = () => {
+    const p = types[$("jtype").value].params;
+    $("jparams").innerHTML = Object.keys(p).map((k) =>
+      `${esc(p[k].title)} <input data-k="${esc(k)}" value="${esc(p[k].default)}" size="8">`).join(" ");
+  };
+  $("jtype").onchange = renderParams; renderParams();
+  $("btnSubmit").onclick = async () => {
+    const params = {};
+    document.querySelectorAll("#jparams input").forEach((i) => params[i.dataset.k] = i.value);
+    try { const r = await batch("job_submit", {upload_id: uid, type: $("jtype").value, params}); showJob(r.job_id); }
+    catch (e) { alert(e.message); }
+    refresh();
+  };
+}
+
+async function delUpload(uid) {
+  if (!confirm("削除しますか？")) return;
+  try { await batch("upload_delete", {upload_id: uid}); } catch (e) { alert(e.message); }
+  refresh();
+}
+async function cancelJob(id) {
+  try { await batch("job_cancel", {job_id: id}); } catch (e) { alert(e.message); }
+  refresh();
+}
+
+let detailTimer = null;
+async function showJob(id) {
+  clearTimeout(detailTimer);
+  try {
+    const st = await batch("job_status", {job_id: id});
+    const files = (await batch("job_files", {job_id: id})).files;
+    const w = st.worker || {};
+    $("detail").innerHTML = `<h2>ジョブ ${id}</h2><p>状態: <b class="st-${esc(st.job.status)}">${esc(st.job.status)}</b> ` +
+      (w.steps ? `（${w.step}/${w.steps} ${esc(w.step_name)}）` : "") + ` ${esc(st.job.message)}</p>` +
+      `<p>結果: ` + (files.length ? files.slice(0, 200).map((f) =>
+        `<a href="#" onclick="dl('${id}','${esc(f.path).replace(/'/g, "")}');return false">${esc(f.path)}</a> (${fmtSize(f.size)})`).join(", ") : "まだありません") +
+      `</p><pre>${esc(st.log)}</pre>`;
+    if (!["SUCCEEDED", "FAILED", "CANCELLED"].includes(st.job.status)) detailTimer = setTimeout(() => { showJob(id); refresh(); }, 3000);
+  } catch (e) { $("detail").textContent = e.message; }
+}
+async function dl(id, path) {
+  try { location.href = (await batch("job_file_url", {job_id: id, path})).url; } catch (e) { alert(e.message); }
+}
+
+oauthInit(null, (t) => { token = t; });
+start();
+</script>
+</body>
+</html>

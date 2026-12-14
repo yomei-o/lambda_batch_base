@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>管理ログイン</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone@7.25.9/babel.min.js"></script>
+    <style>
+        body { background-color: #f9fafb; }
+    </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+var base_url = "";
+function println(src)
+{
+ alert(src);
+}
+async function postJSON(url,data,header)
+{
+ var result = "";
+ if (base_url != "") {
+  url=base_url+url;
+ }
+ try {
+  var request = {
+    method: "POST", // or 'PUT'
+    headers : {
+   "Content-Type": "application/json",
+    },
+    body : data,
+  };
+  if (header != null)request["headers"] = header;
+  const response = await fetch(url,request);
+  result = await response.text();
+  //console.log("Success:", result);
+ }
+ catch (error) {
+  //console.error("Error:", error);
+ }
+ return result;
+}
+function generateGUID()
+{
+    var ret;
+    ret=crypto.randomUUID().replace(/-/g, "");
+    return ret;
+}
+async function adminLogin(user_id,passwd)
+{
+    var str,access_token;
+ var a = new Object();
+ a["user"] = user_id;
+ a["password"] = passwd;
+ str = JSON.stringify(a);
+    //begin_try();
+    var res = await postJSON("/api/user/v0/login", str, null);
+ var r = JSON.parse(res);
+    //println(res);
+    if (r["status"] != "success") {
+        throw "error";
+        return;
+    }
+    access_token = r["access_token"];
+    //println(access_token);
+ sessionStorage.setItem("access_token", access_token);
+    //end_try();
+}
+    const { useState } = React;
+    const App = () => {
+        // 入力値の状態管理
+        const [userId, setUserId] = useState("");
+        const [password, setPassword] = useState("");
+        // UIの状態管理（ローディング中、エラーメッセージ）
+        const [isLoading, setIsLoading] = useState(false);
+        const [errorMsg, setErrorMsg] = useState("");
+        // ログインボタンが押された（またはEnterが押された）時に呼ばれる関数
+        const handleLogin = async (e) => {
+            e.preventDefault(); // 画面の自動リロードを防ぐ
+            setErrorMsg(""); // エラーメッセージをリセット
+            // 簡単な入力チェック
+            if (!userId || !password) {
+                setErrorMsg("ユーザーIDとパスワードを入力してください。");
+                return;
+            }
+            setIsLoading(true);
+            try {
+                // ==========================================
+                // ここに実際のAPI通信処理を書きます
+                // 例: const response = await fetch('/api/login', { ... })
+                // ==========================================
+                console.log("送信されたデータ:", { userId, password });
+                // デモ用：1秒待機してAPI通信をシミュレート
+                //await new Promise(resolve => setTimeout(resolve, 1000));
+                await adminLogin(userId, password);
+                // 成功時の処理（アラートを出した後、設定画面へ遷移）
+                //alert(`「${userId}」でログイン成功しました！`);
+                location.href = "admin_company.html";
+                // 本番環境では、ここで次のページへ遷移させます
+                // window.location.href = "company_settings.html";
+            } catch (error) {
+                console.error("ログインエラー:", error);
+                setErrorMsg("ログインに失敗しました。IDまたはパスワードをご確認ください。");
+            } finally {
+                setIsLoading(false);
+            }
+        };
+        return (
+            <div className="min-h-screen flex items-center justify-center py-12 px-4 sm:px-6 lg:px-8">
+                <div className="max-w-md w-full space-y-8 bg-white p-10 rounded-xl shadow-sm border border-gray-200">
+                    {/* タイトル部分 */}
+                    <div>
+                        <h2 className="mt-2 text-center text-3xl font-extrabold text-gray-900">
+                            ログイン
+                        </h2>
+                        <p className="mt-2 text-center text-sm text-gray-500">
+                            管理システムへアクセスします
+                        </p>
+                    </div>
+                    {/* ログインフォーム */}
+                    <form className="mt-8 space-y-6" onSubmit={handleLogin}>
+                        {/* エラーメッセージの表示エリア */}
+                        {errorMsg && (
+                            <div className="bg-red-50 border border-red-200 text-red-600 p-3 rounded-md text-sm text-center">
+                                {errorMsg}
+                            </div>
+                        )}
+                        <div className="space-y-5">
+                            <div>
+                                <label htmlFor="user-id" className="block text-sm font-medium text-gray-700 mb-1">
+                                    ユーザーID (メールアドレス)
+                                </label>
+                                <input
+                                    id="user-id"
+                                    name="userId"
+                                    type="text"
+                                    required
+                                    className="appearance-none relative block w-full px-3 py-2 border border-gray-300 rounded-md placeholder-gray-400 text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
+                                    placeholder="you@example.com"
+                                    value={userId}
+                                    onChange={(e) => setUserId(e.target.value)}
+                                />
+                            </div>
+                            <div>
+                                <label htmlFor="password" className="block text-sm font-medium text-gray-700 mb-1">
+                                    パスワード
+                                </label>
+                                <input
+                                    id="password"
+                                    name="password"
+                                    type="password"
+                                    required
+                                    className="appearance-none relative block w-full px-3 py-2 border border-gray-300 rounded-md placeholder-gray-400 text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
+                                    placeholder="••••••••"
+                                    value={password}
+                                    onChange={(e) => setPassword(e.target.value)}
+                                />
+                            </div>
+                        </div>
+                        <div>
+                            <button
+                                type="submit"
+                                disabled={isLoading}
+                                className={`group relative w-full flex justify-center py-2 px-4 border border-transparent text-sm font-medium rounded-md text-white transition-colors
+                                    ${isLoading
+                                        ? 'bg-blue-400 cursor-not-allowed'
+                                        : 'bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500'
+                                    }`}
+                            >
+                                {isLoading ? '認証中...' : 'ログイン'}
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        );
+    };
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+</script>
+</body>
+</html>

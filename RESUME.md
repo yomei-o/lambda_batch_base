@@ -19,6 +19,7 @@
   readiness、全メソッド、HTTP 以外は /events、テキスト応答は base64 にしない、変なイベントで落ちない）
 * upload / job API（S3 マルチパート or ローカル）、AWS Batch 投入、ワーカー C++/Python
 * テスト: e2e 4 通り、OAuth（偽の認可サーバ）両サーバ、adapter 10 項目、SigV4 一致 — すべて PASS
+* **本物の Safie アカウントで api_user.html / api_object.html にログインできた**（ローカルアカウントも、C++ サーバ port 8000、ユーザー確認 2026-12-14）
 
 ## 次にやること
 
@@ -28,7 +29,7 @@
    * Python: python3.12 ランタイム + `AWS_LAMBDA_EXEC_WRAPPER` の bootstrap で uvicorn と lambda-adapter
 3. AWS Batch: ECR イメージ（ワーカー + ffmpeg + colmap）、コンピュート環境（プライベートサブネット）、
    キュー、S3 Files をマウントするジョブ定義。端から端まで試す
-4. 実際の OAuth ログイン（ローカルは `http://127.0.0.1:8000/api/auth/safie/callback` が登録済み）
+4. Lambda 上での実際の OAuth ログイン（ローカルは確認済み）
 
 ## 気をつけること
 

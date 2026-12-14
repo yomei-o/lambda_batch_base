@@ -172,6 +172,7 @@ const LBB = (() => {
   //   rowButtons(job)          ジョブの行に足すボタン（HTML）
   //   projectButtons(project, jobs)  プロジェクトの見出しに足すボタン（HTML）。押したときは o.onProjectButton(name, project, jobs)
   //   detail(job, st, el)      1 本の詳しい表示（el に書く）。まだ終わっていなければ数秒ごとに呼び直す
+  //   beforeDelete(job, project)  ジョブを消す前に呼ぶ（関係するほかのジョブを消すなど）
   function projectApp(o) {
     const work = $("work");
     work.innerHTML = `
@@ -210,7 +211,7 @@ const LBB = (() => {
     async function showList() {
       project = null; current = null; clearTimeout(timer);
       $("pl").hidden = false; $("pv").hidden = true;
-      const ps = (await batch("project_list", {kind: o.kind})).projects;
+      const ps = (await batch("project_list", {kind: o.kind, type: o.type})).projects;
       $("plTable").tBodies[0].innerHTML = ps.map((p) =>
         `<tr data-id="${p.project_id}"><td><b>${esc(p.name)}</b></td><td>${p.jobs}</td><td>${p.running || ""}</td><td>${p.succeeded || ""}</td>` +
         `<td>${p.failed || ""}</td><td>${esc(p.user)}</td><td>${esc(p.created_at)}</td></tr>`).join("") ||
@@ -229,7 +230,7 @@ const LBB = (() => {
 
     // ---- 1 つのプロジェクト ----
     async function showProject(id) {
-      const ps = (await batch("project_list", {kind: o.kind})).projects;
+      const ps = (await batch("project_list", {kind: o.kind, type: o.type})).projects;
       project = ps.find((p) => p.project_id === id);
       if (!project) { location.hash = ""; return; }
       $("pl").hidden = true; $("pv").hidden = false;
@@ -293,7 +294,10 @@ const LBB = (() => {
       const j = jobs.find((x) => x.job_id === id);
       const running = j && !DONE.includes(j.status);
       if (!confirm(`「${j ? j.filename : id}」${running ? "の解析を止めて、" : "と"}結果を消します。元に戻せません。よろしいですか？`)) return;
-      try { await batch("job_delete", {job_id: id}); } catch (e) { alert(e.message); }
+      try {
+        if (o.beforeDelete && j) await o.beforeDelete(j, project);   // 例: 地図に足した写真のジョブも消す
+        await batch("job_delete", {job_id: id});
+      } catch (e) { alert(e.message); }
       if (current === id) { current = null; clearTimeout(timer); $("detail").hidden = true; }
       refresh();
     }
@@ -372,6 +376,6 @@ const LBB = (() => {
     };
     window.addEventListener("hashchange", route);
     route();
-    return {refresh, show};
+    return {refresh, show, project: () => project};
   }
 })();

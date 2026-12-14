@@ -39,22 +39,31 @@ const {$, esc, statusText, DONE} = LBB;
 const STAGES = [["extract frames", "コマ切り出し"], ["pano2rig", "視点に展開"], ["feature_extractor", "特徴点"],
                 ["sequential_matcher", "対応づけ"], ["global_mapper", "位置合わせ"], ["patch_match_stereo", "深度推定"],
                 ["stereo_fusion", "点群"], ["ply2scene", "地図に変換"]];
-const viewerUrl = (id) => "viewer.html?job=" + encodeURIComponent(id);
+let app = null;
+// ビューアには、写真の位置（同じプロジェクトの pano3d_photos）を集めるためにプロジェクトも渡す
+const viewerUrl = (id) => "viewer.html?job=" + encodeURIComponent(id) +
+  (app && app.project() ? "&project=" + encodeURIComponent(app.project().project_id) : "");
 const viewBtn = (id) => `<a class="view" href="${viewerUrl(id)}"><button class="primary">3D で見る</button></a>`;
+const DONE_P = ["SUCCEEDED", "FAILED", "CANCELLED"];
 
 (async () => {
   const config = await LBB.mainPage("/html/pano3d/login.html");
   if (!config || !config.company) return;
   if (!config.types.pano3d) { $("work").innerHTML = '<p class="card err">このサーバに pano3d の解析がありません</p>'; return; }
-  LBB.projectApp({
+  app = LBB.projectApp({
     kind: "pano3d", type: "pano3d", noun: "動画", accept: "video/mp4,.mp4", acceptText: "360° の mp4、正距円筒図法、H.264", optsEl: $("opts"),
     note: "歩きながら撮った 1〜3 分の動画が向いています。地図づくりは AWS Batch の GPU（COLMAP）で、1 本ずつ別の GPU マシンが並行して行います。" +
-          "GPU の起動に数分、1 分の動画でおよそ 40 分かかります（ほとんどが細かい点群の深度推定。切ると 10 分ほどの見込み）。見るのはブラウザだけ（WebAssembly、GPU 不要）です。",
+          "GPU の起動に数分、1 分の動画でおよそ 40 分かかります（ほとんどが細かい点群の深度推定。切ると 11 分ほど）。見るのはブラウザだけ（WebAssembly、GPU 不要）です。",
     params: () => ({vr180: document.querySelector("input[name=kind]:checked").value, dense: $("dense").checked ? "1" : "0",
                     fps: String(+$("fps").value || 3), stride: "4"}),
     rowButtons: (j) => j.status === "SUCCEEDED" ? viewBtn(j.job_id) : "",
     pollMs: 8000,
     detail,
+    // 地図を消すときは、その地図に足した写真のジョブも消す
+    beforeDelete: async (j, p) => {
+      if (j.type !== "pano3d" || !p) return;
+      for (const x of await photoJobs(p.project_id, j.job_id)) await LBB.batch("job_delete", {job_id: x.job_id});
+    },
   });
 })();
 
@@ -76,7 +85,104 @@ async function detail(j, st, d) {
   const pn = /panoramas: (\d+)/.exec(log);
   if (pn) h += `<p class="muted">撮影位置 ${pn[1]} か所</p>`;
   if (j.status !== "SUCCEEDED") h += `<details><summary class="muted">ログ</summary><pre>${esc(log.slice(-4000))}</pre></details>`;
+  if (j.status === "SUCCEEDED") h += '<div id="photos"></div>';
   d.innerHTML = h;
+  if (j.status === "SUCCEEDED") photosSection(j);
+}
+
+// ---- 写真の撮影位置: 地図に、別に撮った写真（jpg / png）を足す。何回でも足せて、1 回ぶんずつ消せる ----
+async function photoJobs(pid, mapId) {
+  const r = await LBB.batch("job_list", {project_id: pid, limit: 100});
+  return r.jobs.filter((x) => x.type === "pano3d_photos" && x.params && x.params.map === mapId);
+}
+
+let photoSectionJob = "", photoTimer = null, photoNote = "";   // photoNote: 足したときの知らせ（描き直しても残す）
+async function photosSection(j) {
+  clearTimeout(photoTimer);
+  if (photoSectionJob !== j.job_id) photoNote = "";   // ほかの地図を開いたら知らせは消す
+  photoSectionJob = j.job_id;
+  const box = $("photos"), p = app.project();
+  if (!box || !p) return;
+  const list = await photoJobs(p.project_id, j.job_id);
+  const rows = [];
+  for (const x of list) {
+    let res = "";
+    if (x.status === "SUCCEEDED" || x.status === "FAILED") {
+      const st = await LBB.batch("job_status", {job_id: x.job_id});
+      const m = /registered: (\d+) \/ (\d+)/.exec(st.log || "");
+      res = m ? `${m[2]} 枚中 ${m[1]} 枚の位置が決まりました` : esc(x.message || "");
+    }
+    rows.push(`<tr><td>${esc(x.filename)}</td><td class="st st-${esc(x.status)}">${esc(statusText[x.status] || x.status)}</td>` +
+              `<td>${res}</td><td>${esc(x.created_at)}</td><td style="white-space:nowrap">` +
+              (DONE_P.includes(x.status) ? "" : `<button data-pc="${x.job_id}">中止</button> `) +
+              `<button data-pd="${x.job_id}">削除</button></td></tr>`);
+  }
+  box.innerHTML = `<h3 style="font-size:15px;margin-top:22px">写真の撮影位置</h3>
+    <p class="muted">この場所で別に撮った写真（jpg / png。定点カメラの画像など）を足すと、地図の上に撮った位置と向きが出ます。
+      何回でも足せます。位置合わせは GPU で、数枚なら 1 分ほど（ほかに GPU マシンの起動に数分）です。</p>
+    <p><input type="file" id="photoFiles" accept="image/jpeg,image/png,.jpg,.jpeg,.png" multiple>
+       <button id="photoAdd" class="primary" disabled>写真を足す</button> <span id="photoMsg" class="muted">${photoNote}</span></p>` +
+    (rows.length ? `<table><thead><tr><th>足した写真</th><th>状態</th><th>結果</th><th>日時 (UTC)</th><th></th></tr></thead><tbody>${rows.join("")}</tbody></table>` : "");
+  $("photoFiles").onchange = () => { $("photoAdd").disabled = !$("photoFiles").files.length; };
+  $("photoAdd").onclick = () => addPhotos(j, [...$("photoFiles").files]);
+  box.querySelectorAll("button[data-pd]").forEach((b) => b.onclick = async () => {
+    if (!confirm("この回に足した写真と、その位置を消します。よろしいですか？")) return;
+    try { await LBB.batch("job_delete", {job_id: b.dataset.pd}); } catch (e) { alert(e.message); }
+    photosSection(j);
+  });
+  box.querySelectorAll("button[data-pc]").forEach((b) => b.onclick = async () => {
+    try { await LBB.batch("job_cancel", {job_id: b.dataset.pc}); } catch (e) { alert(e.message); }
+    photosSection(j);
+  });
+  if (list.some((x) => !DONE_P.includes(x.status)))
+    photoTimer = setTimeout(() => { if ($("photos")) photosSection(j); }, 10000);
+}
+
+// 写真をまとめて 1 つの tar（ustar）にする。中の名前は 001.jpg のような英数字、元の名前は titles.txt に
+function makeTar(files) {
+  const enc = new TextEncoder(), parts = [], titles = [];
+  const header = (name, size) => {
+    const h = new Uint8Array(512);
+    const put = (off, str) => h.set(enc.encode(str), off);
+    put(0, name); put(100, "0000644\0"); put(108, "0000000\0"); put(116, "0000000\0");
+    put(124, size.toString(8).padStart(11, "0") + "\0"); put(136, Math.floor(Date.now() / 1000).toString(8).padStart(11, "0") + "\0");
+    put(148, "        "); put(156, "0"); put(257, "ustar\0"); put(263, "00");
+    let sum = 0;
+    for (const b of h) sum += b;
+    put(148, sum.toString(8).padStart(6, "0") + "\0 ");
+    return h;
+  };
+  const add = (name, blob) => {
+    parts.push(header(name, blob.size), blob);
+    const pad = (512 - blob.size % 512) % 512;
+    if (pad) parts.push(new Uint8Array(pad));
+  };
+  files.forEach((f, i) => {
+    const ext = /\.png$/i.test(f.name) ? "png" : "jpg";
+    const n = String(i + 1).padStart(3, "0") + "." + ext;
+    titles.push(n + "\t" + f.name.replace(/[\t\r\n]/g, " "));
+    add(n, f);
+  });
+  add("titles.txt", new Blob([titles.join("\n") + "\n"]));
+  parts.push(new Uint8Array(1024));
+  return new Blob(parts, {type: "application/x-tar"});
+}
+
+async function addPhotos(j, files) {
+  const p = app.project();
+  if (!files.length || !p) return;
+  const msg = $("photoMsg");
+  $("photoAdd").disabled = true;
+  try {
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
+    const f = new File([makeTar(files)], `写真${files.length}枚_${stamp}.tar`, {type: "application/x-tar"});
+    const uid = await LBB.upload(f, (sent, total) => { msg.textContent = `アップロード中 ${Math.floor(sent / total * 100)}%`; });
+    await LBB.batch("job_submit", {upload_id: uid, type: "pano3d_photos", params: {map: j.job_id}, project_id: p.project_id});
+    photoNote = `${files.length} 枚の位置合わせを始めました`;
+  } catch (e) {
+    photoNote = '<span class="err">失敗: ' + esc(e.message) + "</span>";
+  }
+  photosSection(j);
 }
 </script>
 </body>

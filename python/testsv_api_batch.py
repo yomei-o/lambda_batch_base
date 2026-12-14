@@ -514,6 +514,12 @@ def api_job_submit(db, p, auth, req):
                 return fail("bad parameter: " + k)
         if not re.fullmatch(d.get("pattern", r"^[A-Za-z0-9._:-]{0,64}$"), v):
             return fail("bad parameter: " + k)
+        # "job_type": 値は同じ会社の、その種類の、完了したジョブの job_id（例: 写真を足す先の地図）
+        if d.get("job_type"):
+            ref = find_job(db, co, v) if _ID_RE.match(v) else None
+            ref = refresh_job(db, ref) if ref is not None else None
+            if ref is None or ref.type != d["job_type"] or ref.status != "SUCCEEDED":
+                return fail("bad parameter: " + k)
         params[k] = v
     project_id = None
     if p.get("project_id") not in (None, ""):
@@ -689,11 +695,15 @@ def api_project_list(db, p, auth, req):
     kind = p.get("kind") if isinstance(p.get("kind"), str) else ""
     if not _KIND_RE.match(kind):
         return fail("bad kind")
+    typ = p.get("type") if isinstance(p.get("type"), str) else ""   # 数えるジョブの種類（省略はすべて）
     rows = db.query(P).filter(P.company == co, P.kind == kind, P.status == "active").order_by(P.id.desc()).all()
     out = []
     for r in rows:
         c = {"jobs": 0, "running": 0, "succeeded": 0, "failed": 0}
-        for j in db.query(J).join(PJ, PJ.job_id == J.job_id).filter(PJ.project_id == r.project_id, J.company == co).all():
+        q = db.query(J).join(PJ, PJ.job_id == J.job_id).filter(PJ.project_id == r.project_id, J.company == co)
+        if typ:
+            q = q.filter(J.type == typ)
+        for j in q.all():
             j = refresh_job(db, j)
             c["jobs"] += 1
             if j.status == "SUCCEEDED":

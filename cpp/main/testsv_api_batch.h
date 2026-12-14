@@ -29,7 +29,7 @@
 //   /api/batch/v0/job_cancel         {job_id}
 //   /api/batch/v0/job_delete         {job_id}  走っていれば止め、結果と行を消す。入力はほかのジョブが使っていなければ消す
 //   /api/batch/v0/project_create     {kind, name} → {project_id}   kind はアプリの名前（lpr, pano3d など）
-//   /api/batch/v0/project_list       {kind} → {projects:[{project_id, name, jobs, running, succeeded, failed, ...}]}
+//   /api/batch/v0/project_list       {kind, [type]} → {projects:[{project_id, name, jobs, running, succeeded, failed, ...}]}
 //   /api/batch/v0/project_rename     {project_id, name}
 //   /api/batch/v0/project_delete     {project_id}  中のジョブも全部 job_delete と同じように消す
 //   /api/batch/v0/job_files          {job_id} → {files:[{path,size}]}
@@ -320,6 +320,7 @@ inline void cancel_job_files(const json& job)
 }
 
 inline bool is_terminal(const std::string& s);
+inline json refresh_job(sql::connection& db, json job);
 
 // フォルダを消す。消せないもの（Windows で開かれているファイルなど）があっても残りは消す（Python の rmtree(ignore_errors=True) と同じ）
 inline void remove_tree(const fs::path& dir)
@@ -687,6 +688,15 @@ inline json api_job_submit(json& p, std::string auth)
         }
         std::string pat = el.value().value("pattern", "^[A-Za-z0-9._:-]{0,64}$");
         if (!std::regex_match(v, std::regex(pat))) return fail("bad parameter: " + el.key());
+        // "job_type": 値は同じ会社の、その種類の、完了したジョブの job_id（例: 写真を足す先の地図）
+        if (el.value().contains("job_type") && el.value()["job_type"].is_string() && !el.value()["job_type"].get<std::string>().empty()) {
+            json ref = json::object({{"v", v}});
+            std::string rid;
+            json found = get_id(ref, "v", rid) ? find_job(db, co, rid) : json(nullptr);
+            if (!found.is_null()) found = refresh_job(db, found);
+            if (found.is_null() || found["type"] != el.value()["job_type"] || found["status"] != "SUCCEEDED")
+                return fail("bad parameter: " + el.key());
+        }
         params[el.key()] = v;
     }
     std::string project_id;
@@ -889,11 +899,13 @@ inline json api_project_list(json& p, std::string auth)
                         {"name", std::string(r.name)}, {"user", std::string(r.user)},
                         {"created_at", std::string(r.createdAt)}, {"updated_at", std::string(r.updatedAt)}});
     json list = json::array();
+    // 数えるジョブの種類（省略はすべて）
+    std::string typ = p.contains("type") && p["type"].is_string() ? p["type"].get<std::string>() : "";
     for (auto& pr : rows) {
         int n = 0, running = 0, ok = 0, ng = 0;
         for (auto& id : project_job_ids(db, pr["project_id"])) {
             json j = find_job(db, co, id);
-            if (j.is_null()) continue;
+            if (j.is_null() || (!typ.empty() && j["type"] != typ)) continue;
             j = refresh_job(db, j);
             n++;
             std::string st = j["status"];

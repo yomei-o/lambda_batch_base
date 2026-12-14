@@ -5,7 +5,8 @@
 #   pano3d.sh <input.mp4> <work> <out> [fps] [vr180 0|1] [dense 0|1] [stride] [max_size] [max_width]
 #
 # 道具（pano_frames / pano2rig / ply2scene）は $PANO3D_DIR、colmap は PATH から。
-# 出力: <out>/scene.p3d, scene.p3d.json, pano/<frame>.jpg（html/pano3d/ のビューアが読む）
+# 出力: <out>/scene.p3d, scene.p3d.json, pano/<frame>.jpg（html/pano3d/ のビューアが読む）、
+#       colmap/{database.db, sparse/}（あとから写真を足す pano3d_photos.sh が使う）
 set -e
 IN=$1; WORK=$2; OUT=$3
 FPS=${4:-3}; VR180=${5:-0}; DENSE=${6:-1}; STRIDE=${7:-4}; MAXSIZE=${8:-640}; MAXW=${9:-2048}
@@ -74,4 +75,9 @@ for f in $(sed -n 's/.*"frame": "\([^"]*\)".*/\1/p' "$OUT/scene.p3d.json"); do
   n=$((n + 1))
 done
 echo "panoramas: $n"
-du -sh "$OUT"
+
+# あとから写真の撮影位置を求める（pano3d_photos.sh）ために、特徴点のデータベースと位置合わせのモデルを残す
+mkdir -p "$OUT/colmap/sparse"
+cp "$DB" "$OUT/colmap/database.db"
+cp "$SPARSE"/* "$OUT/colmap/sparse/"
+du -sh "$OUT" "$OUT/colmap"

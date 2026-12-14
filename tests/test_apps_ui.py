@@ -34,6 +34,18 @@ if kind == "plate":
         f.write("time,plate,num_conf,region_conf,frames\r\n")
         f.write("00:00:%02d,品川 300 あ %s,0.95,0.70,5\r\n" % (len(name), "12-34"))
         f.write('00:01:00,"多摩 500 わ 56-78",0.99,0.99,9\r\n')
+elif kind == "photos":
+    # 画面が作った tar: 001.jpg ... と titles.txt（元の名前）
+    import tarfile
+    with tarfile.open(sys.argv[3]) as t:
+        names = t.getnames()
+        titles = t.extractfile("titles.txt").read().decode("utf-8").splitlines()
+    photos = [n for n in names if n != "titles.txt"]
+    assert len(titles) == len(photos), (names, titles)
+    with open(os.path.join(out, "markers.json"), "w", encoding="utf-8") as f:
+        json.dump([{"title": l.split("\t")[1], "img": "query/" + l.split("\t")[0], "p": [0, 0, 0], "yaw": 0, "pitch": 0}
+                   for l in titles[1:]], f, ensure_ascii=False)
+    print("registered: %d / %d" % (len(photos) - 1, len(photos)), flush=True)
 else:
     for s in ("extract frames", "pano2rig", "feature_extractor"):
         print("== " + s, flush=True); time.sleep(0.3); print("== %s done in 0 s" % s, flush=True)
@@ -51,6 +63,7 @@ def make_spec(wd):
         f.write(FAKE)
     spec["types"]["plate"]["steps"] = [[sys.executable, fake, "plate", "{out}", "{input}"]]
     spec["types"]["pano3d"]["steps"] = [[sys.executable, fake, "pano3d", "{out}"]]
+    spec["types"]["pano3d_photos"]["steps"] = [[sys.executable, fake, "photos", "{out}", "{input}"]]
     path = os.path.join(wd, "jobs.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(spec, f, ensure_ascii=False)
@@ -109,6 +122,31 @@ def run_app(pw, base, app, files, shots, tag):
         pg.wait_for_selector("#detail .stages span.done", timeout=30000)
         check("撮影位置 7 か所" in pg.inner_text("#detail"), "pano3d detail")
         check(len(pg.query_selector_all("#jobs a.view")) == 2, "view buttons")
+        # 写真を足す（2 回。あとからも足せる）
+        map_id = pg.query_selector_all("#jobs tbody tr")[0].get_attribute("data-id")
+        pg.wait_for_selector("#photoFiles", timeout=10000)
+        for n in (3, 2):
+            pg.set_input_files("#photoFiles", [{"name": "入口%d.jpg" % i, "mimeType": "image/jpeg", "buffer": b"\xff\xd8\xff" + bytes(100)}
+                                                for i in range(n)])
+            pg.click("#photoAdd")
+            pg.wait_for_selector("#photoMsg:has-text('%d 枚の位置合わせを始めました')" % n, timeout=30000)
+        t0 = time.time()
+        while time.time() - t0 < 60:
+            txt = pg.inner_text("#photos")
+            if "3 枚中 2 枚" in txt and "2 枚中 1 枚" in txt:
+                break
+            time.sleep(1)
+        check("3 枚中 2 枚の位置が決まりました" in txt and "2 枚中 1 枚" in txt, "photo results %r" % txt)
+        check("&project=" in pg.get_attribute("#detail a.view", "href"), "viewer gets the project")
+        # 1 回ぶんを消す
+        pg.query_selector_all("#photos button[data-pd]")[0].click()
+        t0 = time.time()
+        while len(pg.query_selector_all("#photos button[data-pd]")) != 1 and time.time() - t0 < 10:
+            time.sleep(0.3)
+        check(len(pg.query_selector_all("#photos button[data-pd]")) == 1, "one photo job left")
+        photo_jobs = lambda: [j for j in pg.evaluate("LBB.batch('job_list', {limit: 100})")["jobs"]
+                              if j["type"] == "pano3d_photos"]
+        check(len(photo_jobs()) == 1 and photo_jobs()[0]["params"]["map"] == map_id, "photo job kept for map")
     pg.screenshot(path=os.path.join(shots, "%s_%s_project.png" % (tag, app)), full_page=True)
     # 1 本削除
     pg.query_selector_all("#jobs tbody tr")[0].query_selector("button[data-act=delete]").click()
@@ -117,6 +155,8 @@ def run_app(pw, base, app, files, shots, tag):
         time.sleep(0.3)
     check(len(pg.query_selector_all("#jobs tbody tr[data-id]")) == 1, "one job left")
     check(pg.is_hidden("#detail"), "detail closed after deleting the open job")
+    if app == "pano3d":
+        check(not photo_jobs(), "photo jobs deleted with their map")
     # 名前の変更（prompt に「名前を変えた」）
     pg.click("#pvRename")
     pg.wait_for_selector("#pvName:has-text('名前を変えた')", timeout=5000)

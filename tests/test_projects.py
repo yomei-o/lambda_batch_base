@@ -127,6 +127,31 @@ def scenario(base, workdir):
     check(alice.status(j3)["job"]["status"] == "SUCCEEDED", "job outside projects untouched")
     check(len(alice.projects("pano3d")) == 2 and p3, "other kind untouched")
 
+    # ---- job_type のパラメータ（写真を足す先の地図）: 同じ会社の、pano3d の、完了したジョブだけ ----
+    u6 = upload_bytes(alice, workdir, "map.mp4", 100000)
+    m1 = alice.submit(u6, "pano3d", project_id=p3)
+    check(alice.wait(m1, timeout=120)["job"]["status"] == "SUCCEEDED", "fake map")
+    u7 = upload_bytes(alice, workdir, "photos.tar", 10000)
+    expect_fail(lambda: alice.submit(u7, "pano3d_photos", params={"map": j3}, project_id=p3), "bad parameter: map")  # probe
+    expect_fail(lambda: alice.submit(u7, "pano3d_photos", params={"map": "0" * 32}), "bad parameter: map")
+    expect_fail(lambda: alice.submit(u7, "pano3d_photos", params={"map": "xyz"}), "bad parameter: map")
+    expect_fail(lambda: alice.submit(u7, "pano3d_photos"), "bad parameter: map")                          # 既定は空
+    uc = upload_bytes(carol, workdir, "c_map.mp4", 100000)
+    mc = carol.submit(uc, "pano3d")
+    carol.wait(mc, timeout=120)
+    expect_fail(lambda: alice.submit(u7, "pano3d_photos", params={"map": mc}), "bad parameter: map")       # ほかの会社
+    u8 = upload_bytes(alice, workdir, "run.mp4", 100000)
+    jr = alice.submit(u8, "slow", project_id=p3)
+    expect_fail(lambda: alice.submit(u7, "pano3d_photos", params={"map": jr}), "bad parameter: map")       # 種類違い・走っている
+    alice.delete_job(jr)
+    ph = alice.submit(u7, "pano3d_photos", params={"map": m1}, project_id=p3)
+    check(alice.wait(ph, timeout=120)["job"]["status"] == "SUCCEEDED", "photos job")
+    # project_list の type: その種類だけ数える
+    pr = {p["project_id"]: p for p in alice.projects("pano3d")}
+    check(pr[p3]["jobs"] == 2, "all types counted: %r" % pr[p3])
+    pr = {p["project_id"]: p for p in alice.batch("project_list", kind="pano3d", type="pano3d")["projects"]}
+    check(pr[p3]["jobs"] == 1 and pr[p3]["succeeded"] == 1, "type filter: %r" % pr[p3])
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -146,6 +171,9 @@ def main():
                 spec = json.load(f)
             spec["types"]["slow"] = {"title": "slow", "params": {},
                                      "steps": [[sys.executable, "-c", "import time; time.sleep(30)"]]}
+            # 地図と写真は、すぐ終わる偽物に（パラメータの検査を試すため）
+            spec["types"]["pano3d"]["steps"] = [[sys.executable, "-c", "pass"]]
+            spec["types"]["pano3d_photos"]["steps"] = [[sys.executable, "-c", "pass"]]
             spec_path = os.path.join(wd, "jobs.json")
             with open(spec_path, "w", encoding="utf-8") as f:
                 json.dump(spec, f, ensure_ascii=False)

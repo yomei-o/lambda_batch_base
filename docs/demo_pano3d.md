@@ -42,8 +42,13 @@ AWS の `g5.xlarge`（A10G、4 vCPU）、[AIST のサンプル](https://github.c
 | 合計 | 36 分（ほかに GPU マシンの起動に数分） |
 
 結果は `scene.p3d` が 17 MB、撮影位置の写真（`pano/`）が 162 枚で、合わせて約 80 MB。
-「細かい点群も作る」を切る（`dense=0`）と深度推定を飛ばします。上の表から見積もると 10 分ほど（実測はしていません）で、
-3D モードの点群は位置合わせの粗いものになります（写真で歩くモードはそのまま使えます）。
+「細かい点群も作る」を切る（`dense=0`）と深度推定を飛ばします。同じ動画で **10 分 46 秒**（実測。対応づけ 312 秒、
+位置合わせ 232 秒。ほかに GPU マシンの起動に約 6 分）で、3D モードの点群は位置合わせの粗いものになります
+（写真で歩くモードはそのまま使えます）。
+
+あとから写真を足すために、地図のジョブは `out/colmap/`（特徴点のデータベースと位置合わせのモデル）も残します。
+AIST のサンプルで約 590 MB です。写真の位置合わせ（下の「写真の撮影位置」）は 5 枚で 40 秒でした（特徴点 5 秒、
+地図の 1296 視点との対応づけ 6480 組で 18 秒、位置合わせ 2 秒。GPU マシンが起動済みのとき）。
 
 ## 必要なもの
 
@@ -124,11 +129,12 @@ README の「AWS に置くとき」の土台（VPC、S3 + S3 Files、Lambda）�
 
 ```sh
 B=s3://<バケット>
-for t in pano_frames pano2rig ply2scene; do x86_64-linux-gnu-strip -o $t build-p3d-x64/$t; done   # 任意
-aws s3 cp pano_frames $B/_app/pano3d/pano_frames
-aws s3 cp pano2rig    $B/_app/pano3d/pano2rig
-aws s3 cp ply2scene   $B/_app/pano3d/ply2scene
-aws s3 cp batch/pano3d/pano3d.sh $B/_app/pano3d/pano3d.sh
+for t in pano_frames pano2rig ply2scene photo2markers; do
+  x86_64-linux-gnu-strip -o $t build-p3d-x64/$t       # strip は任意
+  aws s3 cp $t $B/_app/pano3d/$t
+done
+aws s3 cp batch/pano3d/pano3d.sh        $B/_app/pano3d/pano3d.sh
+aws s3 cp batch/pano3d/pano3d_photos.sh $B/_app/pano3d/pano3d_photos.sh
 aws s3 cp spec/jobs.json $B/_app/jobs.json          # pano3d の種類が入ったもの
 # _app/batch_worker は CPU のジョブと共通（deploy/lambda/package.sh の out/app/batch_worker）
 ```
@@ -187,6 +193,30 @@ zip を更新すれば `/html/pano3d/` の画面とビューアも入ります�
 * ビューアの操作（pano3d_wasm と同じ）: ドラッグで見回す、ホイールでズーム、W/S/A/D かクリックで前後左右の
   撮影位置へ、右下のミニマップをクリックで近くの撮影位置へ。写真で歩くモードと点群の 3D モードを切り替えられます
 
+## 写真の撮影位置
+
+地図ができたら、同じ場所で別に撮った写真（jpg / png。定点カメラの画像など）を足すと、ビューアの地図の上に
+撮った位置と向きが出ます。右上の一覧から写真を選ぶと、いちばん近い撮影位置へ移って写真の向きを見ます。
+
+* 画面: 完了した地図の詳細の「写真の撮影位置」で写真を選んで「写真を足す」。**何回でも足せます**（1 回ぶんずつ
+  別のジョブになり、1 回ぶんずつ消せます）。地図を消すと、その地図に足した写真も消えます
+* 中身: 種類 `pano3d_photos`（GPU）。画面は選んだ写真を 1 つの tar（`001.jpg` …と、元の名前を書いた `titles.txt`）
+  にしてアップロードし、パラメータ `map` に地図のジョブを渡します。`batch/pano3d/pano3d_photos.sh` が
+  pano3d_wasm の `register_photos.ps1` と同じ手順（写真ごとに焦点距離不明のカメラで特徴点 → 地図の全部の視点と
+  対応づけ → `image_registrator` → `photo2markers`）で `markers.json` を書きます。jpg / png 1 枚をそのまま入力にもできます
+* 地図のデータは書き換えません。地図のジョブが残す `out/colmap/`（特徴点のデータベースと位置合わせのモデル。
+  AIST のサンプルで約 590 MB）を作業フォルダに写して使います。**写真の追加に対応する前に作った地図には
+  このデータが無いので、地図を作り直してください**
+* `map` は「同じ会社の、`pano3d` の、完了したジョブ」でなければサーバが断ります（`jobs.json` の `"job_type"`）。
+  ほかの会社の地図を指すことはできません
+* ビューアは `?job=<地図>&project=<プロジェクト>` で開き、そのプロジェクトでこの地図に足した写真のジョブの
+  `markers.json` を全部まとめて表示します
+* 確かめたこと: AIST の動画から、地図に使ったコマの間の時刻を普通の画角（水平 70°）で切り出した 4 枚と、
+  関係のないノイズの画像 1 枚で「5 枚中 4 枚」。4 枚とも、切り出した時刻に当たる撮影位置（±2 コマ）に置かれ、
+  一覧で選ぶと写真と同じ向きの景色になりました。ノイズは「not registered」
+* 位置が決まるのは、地図に写っている場所を、ある程度重なって写した写真だけです。決まらなかった写真は
+  「N 枚中 M 枚の位置が決まりました」の差に出ます
+
 ## 仕組み（作り替えるときに見るところ）
 
 | ファイル | 役目 |
@@ -194,8 +224,9 @@ zip を更新すれば `/html/pano3d/` の画面とビューアも入ります�
 | `spec/jobs.json` の `pano3d` | 手順（`sh ${PANO3D_DIR}/pano3d.sh ...`）、パラメータ、`"batch": "gpu"`、`"viewer"` |
 | `batch/pano3d/pano3d.sh` | 地図づくりの全手順。段階ごとに `== 名前` と `== 名前 done in N s` をログに出す（画面の段階表示がこれを読む） |
 | `batch/pano3d/pano_frames.cpp` | mp4 → コマ |
-| `html/pano3d/index.html` | このアプリの画面（段階の表示、「3D で見る」） |
-| `html/pano3d/viewer.html` | pano3d_wasm のビューアに、`?job=<id>` のとき結果を `job_file_url` 経由で読むフックを足したもの |
+| `spec/jobs.json` の `pano3d_photos`、`batch/pano3d/pano3d_photos.sh` | 写真の撮影位置（上の「写真の撮影位置」） |
+| `html/pano3d/index.html` | このアプリの画面（段階の表示、「3D で見る」、写真を足す） |
+| `html/pano3d/viewer.html` | pano3d_wasm のビューアに、`?job=<id>` のとき結果を `job_file_url` 経由で読むフックを足したもの（`make_viewer.py` が作る） |
 | `html/app/` | 車番認識のデモと共通の部分（ログイン、プロジェクト、複数アップロード、中止・削除） |
 
 サーバの側は、種類ごとにキューを選ぶ（`"batch"`）ところ以外、GPU のための特別なことはしていません。
@@ -211,6 +242,9 @@ zip を更新すれば `/html/pano3d/` の画面とビューアも入ります�
   コマの間隔が詰まります
 * **深度推定が長すぎる**: `stride`（深度推定に使うコマの間隔、既定 4）を大きくするか、「細かい点群」を切る
 * **「3D で見る」ですぐ開けない**: 結果は書き終えて約 1 分で S3 に出ます。ビューアは自動で待ちます
+* **写真を足すと「この地図には写真を足すためのデータがありません」**: 写真の追加に対応する前に作った地図です。作り直してください
+* **写真の位置が決まらない**: 地図の範囲の外を写した写真、地図の動画と明るさや季節が大きく違う写真、
+  白い壁だけのように特徴の少ない写真は決まりにくいです
 
 ## ライセンス
 

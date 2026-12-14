@@ -7,6 +7,7 @@
     "builtin は外部コマンドを使わずワーカー自身が行う処理（probe）。",
     "batch: \"gpu\" なら AWS Batch では BATCH_JOB_QUEUE_GPU / BATCH_JOB_DEFINITION_GPU に出す（無ければ既定）。",
     "viewer: 結果をブラウザで見るページ（サーバからの相対 URL、{job_id} を置き換える）。画面がリンクを出す。",
+    "params の job_type: 値は同じ会社の、その種類の、完了したジョブの job_id でなければならない（ほかの会社の結果を指せない）。",
     "パラメータの値は pattern に合うものだけ受け付ける（既定は英数字と . _ : - で 64 文字まで）。"
   ],
   "types": {
@@ -52,6 +53,14 @@
       "steps": [
         ["sh", "${PANO3D_DIR}/pano3d.sh", "{input}", "{work}", "{out}", "{fps}", "{vr180}", "{dense}", "{stride}"]
       ]
+    },
+    "pano3d_photos": {
+      "title": "3D マップに写真の撮影位置を足す（GPU。入力は写真の tar か jpg / png 1 枚）",
+      "batch": "gpu",
+      "params": {
+        "map": {"default": "", "pattern": "^[0-9a-f]{32}$", "job_type": "pano3d", "title": "写真を足す地図（pano3d のジョブ）"}
+      },
+      "steps": [["sh", "${PANO3D_DIR}/pano3d_photos.sh", "{input}", "{work}", "{out}", "{map}"]]
     },
     "plate": {
       "title": "ナンバープレート認識（サンプル。mp4 → plates.csv）",

@@ -131,7 +131,9 @@ AWS Batch の設定のひな形は `deploy/batch/`、お試し用の会社とユ
 360° カメラ（正距円筒図法、H.264）か VR180 で歩きながら撮った mp4 から、[pano3d_wasm] の 3D マップを作ります。
 手順は `batch/pano3d/pano3d.sh`: コマの切り出し（`pano_frames`、同梱の FFmpeg）→ 8 方向の透視画像に展開
 （`pano2rig`）→ COLMAP（CUDA）で特徴点・対応づけ・位置合わせ（global_mapper）・深度推定・点群 →
-`ply2scene` で `scene.p3d`。結果の `out/scene/` と `out/pano/` をビューアが `job_file_url` 経由で読みます。
+`ply2scene` で `scene.p3d`。結果の `out/scene.p3d*` と `out/pano/` をビューアが `job_file_url` 経由で読みます。
+できた地図には、別に撮った写真（jpg / png）の撮影位置をあとから何回でも足せます（種類 `pano3d_photos`、
+`batch/pano3d/pano3d_photos.sh`。[説明](docs/demo_pano3d.md#写真の撮影位置)）。
 
 ```sh
 sh batch/pano3d/fetch.sh                  # pano3d_wasm（決まったコミット）と、FFmpeg を含む lpr_analyzer_cpp
@@ -215,7 +217,7 @@ FFmpeg は LGPL 2.1 で、静的リンクしているので、配るときは FF
 | `job_cancel` | job_id | |
 | `job_delete` | job_id | 走っていれば止め、結果と行を消す。入力はほかのジョブが使っていなければ消す |
 | `project_create` | kind（`[a-z0-9_]{1,32}`、アプリの名前）, name（1〜100 文字） | project_id |
-| `project_list` | kind | projects [{project_id, name, user, jobs, running, succeeded, failed, ...}] |
+| `project_list` | kind, [type]（数えるジョブの種類） | projects [{project_id, name, user, jobs, running, succeeded, failed, ...}] |
 | `project_rename` | project_id, name | |
 | `project_delete` | project_id | deleted_jobs（中のジョブも job_delete と同じに消す） |
 | `job_files` | job_id | files [{path, size}] |
@@ -285,7 +287,7 @@ GPU（`pano3d`）: コンピューティング環境は EC2（`g5.xlarge` など
 `ECS_AL2023_NVIDIA`。AL2 はもう作れない）、インスタンスロールは `ecsInstanceRole`、ディスクは起動テンプレートで
 100 GB ほど。ジョブ定義はイメージ `colmap/colmap:<タグを固定>`、`resourceRequirements` に `GPU: 1`、
 `platformCapabilities: ["EC2"]`、S3 Files のボリュームは Fargate と同じ書き方で使える。コマンドで
-`_app/pano3d/`（`pano_frames`、`pano2rig`、`ply2scene`、`pano3d.sh`）を `/tmp/pano3d` にコピーして
+`_app/pano3d/`（`pano_frames`、`pano2rig`、`ply2scene`、`photo2markers`、`pano3d.sh`、`pano3d_photos.sh`）を `/tmp/pano3d` にコピーして
 `PANO3D_DIR=/tmp/pano3d`。Lambda には `BATCH_JOB_QUEUE_GPU` と `BATCH_JOB_DEFINITION_GPU` を足す。
 S3 に直接 `jobs/<id>/job.json` を置いて試すときは、`jobs/<id>/` にも上と同じ所有者のメタデータが要る
 （無いとワーカーが `out/` を作れない。サーバ経由ならマウント先に書くので要らない）。

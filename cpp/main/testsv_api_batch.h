@@ -995,6 +995,9 @@ inline json api_job_file_url(json& p, std::string auth, const httplib::Request& 
         // 結果はマウント先に書かれ、書き終わって約 1 分で S3 に出る
         std::string err;
         long long sz = awsc::s3_head_size(key, err);
+        std::error_code ec0;
+        if (sz == -1 && !fs::is_regular_file(data_root() / key, ec0))
+            return fail("no such file");   // マウント先にも無い（待っても出てこない）
         if (sz < 0) return fail(sz == -1 ? "not yet synced to S3 (wait about a minute)" : "s3: " + err);
         return {{"status", "success"}, {"url", awsc::s3_presign_get(key, exp, name)}, {"size", sz}};
     }

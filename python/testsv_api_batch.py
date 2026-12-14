@@ -790,6 +790,8 @@ def api_job_file_url(db, p, auth, req):
     if is_s3():
         # 結果はマウント先に書かれ、書き終わって約 1 分で S3 に出る
         sz, err = awsc.s3_head_size(key)
+        if sz == -1 and not os.path.isfile(os.path.join(data_root(), key)):
+            return fail("no such file")   # マウント先にも無い（待っても出てこない）
         if sz < 0:
             return fail("not yet synced to S3 (wait about a minute)" if sz == -1 else "s3: " + err)
         return {"status": "success", "url": awsc.s3_presign_get(key, exp, name), "size": sz}

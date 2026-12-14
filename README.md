@@ -221,8 +221,10 @@ python tests/sigv4_vs_botocore.py  # SigV4: Python と botocore が一致
 Batch（Fargate）の例: コンピューティング環境は FARGATE（プライベートサブネット）、ジョブ定義の
 `containerProperties.volumes[].s3filesVolumeConfiguration` に S3 Files のアクセスポイントを書いて `/mnt/data` にマウント。
 イメージは `python:3.12-slim` のままにして、ワーカー（と `lpr_video` などの解析）は `s3://<bucket>/_app/` に置き、
-マウント先の `/mnt/data/_app/` から動かすと、イメージを作らずに済みます。コマンドは
-`["sh", "-c", "exec /mnt/data/_app/batch_worker --spec /mnt/data/_app/jobs.json \"$0\"", "Ref::job_id"]` の形。
+マウント先の `/mnt/data/_app/` から `/tmp` にコピーして動かすと（マウント先のファイルには実行権が無い）、
+イメージを作らずに済みます。コマンドは
+`["sh", "-c", "cp /mnt/data/_app/batch_worker /tmp/w && chmod +x /tmp/w && exec /tmp/w --data-root /mnt/data --spec /mnt/data/_app/jobs.json --job \"$0\"", "Ref::job_id"]`
+の形。`plate` を使うときは `_app/lpr/`（`lpr_video` と `models/`）も `/tmp/lpr` にコピーして `LPR_DIR=/tmp/lpr` にする。
 
 S3 Files は、S3 に直接置いたものがマウント先に見えるまで少しかかり、マウント先に書いたものは書き終えて
 約 1 分で S3 に出ます。ワーカーは入力が正しい大きさで見えるまで待ち（`INPUT_WAIT_SEC`）、

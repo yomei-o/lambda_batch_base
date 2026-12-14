@@ -707,7 +707,8 @@ namespace user {
         try {
             std::string str;
 
-            comp = param["company"];
+            // 省略時は "all"（Python 版と同じ）
+            if (param.contains("company") && param["company"].is_string()) comp = param["company"];
             if (comp == "")comp = "all";
 
 

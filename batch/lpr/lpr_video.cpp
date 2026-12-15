@@ -71,12 +71,13 @@ struct OrtSession {
   std::vector<std::string> in, out;
 };
 std::mutex ort_mu;
-std::map<const onx::Graph*, OrtSession> ort_sessions;
+// 終了時に壊さない（静的なものの壊れる順番で、セッションが Env より後に壊れると落ちる。後片付けは OS に任せる）
+std::map<const onx::Graph*, OrtSession>& ort_sessions = *new std::map<const onx::Graph*, OrtSession>;
 std::atomic<bool> ort_said{false};
 
 Ort::Env& ort_env() {
-  static Ort::Env e(ORT_LOGGING_LEVEL_WARNING, "lpr_video");
-  return e;
+  static Ort::Env* e = new Ort::Env(ORT_LOGGING_LEVEL_WARNING, "lpr_video");  // 壊さない（上と同じ理由）
+  return *e;
 }
 
 #ifdef _WIN32
@@ -259,6 +260,12 @@ void run_segment(const std::string& input, const Shared& sh, Segment& seg, int i
     handle(out);
   }
   az.finish();
+#ifdef LPR_ORT
+  {  // この区間のセッションを閉じる（GPU のメモリを返す。終了時に Env より後に壊れて落ちるのも防ぐ）
+    std::lock_guard<std::mutex> lk(ort_mu);
+    for (const onx::Graph* g : {&det640, &det320, &ocr, &corner}) ort_sessions.erase(g);
+  }
+#endif
   for (const lpa::Result& r : az.results())
     if (seg.index == 0 || r.t_first >= seg.start) seg.results.push_back(r);
   seg.t = seg.end;

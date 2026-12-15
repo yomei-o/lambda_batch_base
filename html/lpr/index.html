@@ -39,7 +39,7 @@ const CSV_LABEL = "全部の結果を 1 つの CSV に";
   if (!config.types.plate) { $("work").innerHTML = '<p class="card err">このサーバに plate の解析がありません</p>'; return; }
   LBB.projectApp({
     kind: "lpr", type: "plate", noun: "動画", accept: "video/mp4,.mp4", optsEl: $("opts"),
-    note: "動画はこのブラウザから S3 へ直接送られます（1 本数 GB まで）。解析は AWS Batch で、1 本ずつ別のマシンが並行して行います（4 vCPU で動画の長さの 0.6 倍ほど）。",
+    note: "動画はこのブラウザから S3 へ直接送られます（1 本数 GB まで）。解析は AWS Batch で、1 本ずつ別のマシンが並行して行います（GPU で 15 分の動画が 30 秒ほど。ほかにマシンの起動に数分）。",
     params: () => ({start: String(+$("start").value || 0), end: String(+$("end").value || 0), interval: String(+$("interval").value || 0.5)}),
     projectButtons: (p, jobs) => jobs.some((j) => j.status === "SUCCEEDED") ? `<button data-act="csv">${CSV_LABEL}</button>` : "",
     onProjectButton: (act, p, jobs, btn) => { if (act === "csv") mergedCsv(p, jobs, btn); },

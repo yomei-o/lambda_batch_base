@@ -15,7 +15,7 @@
   │ 3. upload_create → presigned URL へ直接 PUT（S3）→ upload_complete
   │ 4. job_submit {type: "plate", project_id, params: {start, end, interval}}
   ▼
-Lambda（C++ か Python。同じ API）──▶ AWS Batch（Fargate、CPU 4 vCPU）
+Lambda（C++ か Python。同じ API）──▶ AWS Batch（Fargate の CPU、GPU を用意すれば GPU）
                                         │ batch_worker が spec/jobs.json の plate の手順を実行:
                                         │   ${LPR_DIR}/lpr_video --models ... --out {out} ... {input}
                                         ▼
@@ -134,14 +134,57 @@ aws batch register-job-definition --cli-input-json file://deploy/batch/jobdef_cp
 ### 3-3. Lambda
 
 Lambda の環境変数の `BATCH_JOB_QUEUE` / `BATCH_JOB_DEFINITION` を、上のジョブ定義と Fargate のキューにします
-（`plate` は `"batch"` を指定していないので既定のキューに出ます）。zip（`out/lambda_cpp.zip` か
+（`plate` は `"batch": "gpu_lpr"` ですが、`BATCH_JOB_QUEUE_GPU_LPR` を設定しなければ既定のキューに出ます。
+GPU にするときは次の 3-4）。zip（`out/lambda_cpp.zip` か
 `out/lambda_py.zip`）を更新すれば、`/html/lpr/` の画面も一緒に入ります。
 
 ```sh
 aws lambda update-function-code --function-name <関数> --zip-file fileb://out/lambda_cpp.zip
 ```
 
-### 3-4. 使い始める
+### 3-4. GPU で速くする（任意）
+
+時間のほとんどは推論です（15 分の動画、4 スレッドで実測: デコード 33 秒、画素の変換 7 秒、**推論 984 秒**）。
+`lpr_video` を ONNX Runtime 入りでビルドすると、推論を CUDA で回せます。モデル（onnx）は同じで、結果も同じでした。
+
+| 15 分の動画 | 解析にかかった時間 |
+|---|---|
+| Fargate 4 vCPU（自前の推論） | 546 秒 |
+| AWS g4dn.xlarge（T4、ONNX Runtime + CUDA） | **31 秒**（ほかに GPU マシンの起動に約 5 分。動いているマシンがあれば数十秒） |
+| 手元の RTX 3090（同じ） | 22 秒 |
+
+1. ビルド（Linux x86_64 か、そこへのクロス）。ONNX Runtime の CUDA 12 版のリリースを展開して渡します。
+   推論を差し替える口は `fetch.sh` が lpr_analyzer_cpp に当てるパッチ（`batch/lpr/lpr_ort_hook.patch`）です
+
+   ```sh
+   curl -LO https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-gpu_cuda12-1.32.0.tgz
+   tar -xzf onnxruntime-linux-x64-gpu_cuda12-1.32.0.tgz
+   cmake -S batch/lpr -B build-lpr-gpu -DCMAKE_BUILD_TYPE=Release -DLPR_ORT_DIR=$PWD/onnxruntime-linux-x64-gpu_cuda12-1.32.0
+   cmake --build build-lpr-gpu -j
+   ```
+
+2. `lpr_video` の隣の `ort/` に、ONNX Runtime の共有ライブラリと libgomp を置いて S3 の `_app/lpr_gpu/` へ
+   （`lpr_video` は `$ORIGIN/ort` から読む。合わせて約 700 MB、ほとんどが CUDA 用の部品）
+
+   ```sh
+   O=lpr_gpu; mkdir -p $O/ort $O/models
+   cp build-lpr-gpu/lpr_video $O/ && cp batch/lpr/models/* $O/models/
+   R=onnxruntime-linux-x64-gpu_cuda12-1.32.0/lib
+   cp -L $R/libonnxruntime.so.1 $R/libonnxruntime_providers_shared.so $R/libonnxruntime_providers_cuda.so $O/ort/
+   cp -L $(gcc -print-file-name=libgomp.so.1) $O/ort/
+   aws s3 sync $O s3://<バケット>/_app/lpr_gpu/
+   ```
+
+3. ジョブ定義 `deploy/batch/jobdef_gpu_lpr.json`（イメージは NVIDIA 公式の `nvidia/cuda:12.9.1-cudnn-runtime-ubuntu22.04`。
+   CUDA と cuDNN はこのイメージのものを使う）。コンピューティング環境とキューは 3D マップのデモと同じ GPU のもの
+   （`docs/demo_pano3d.md`）でかまいません
+4. Lambda の環境変数に `BATCH_JOB_QUEUE_GPU_LPR=<GPU のキュー>` と `BATCH_JOB_DEFINITION_GPU_LPR=<上のジョブ定義>`
+
+ログに `inference: onnxruntime 1.32.0, CUDA` と出れば GPU です。CUDA が使えないと
+`inference: CUDA is not available (...); using CPU` と出て、ONNX Runtime の CPU で続けます（それでも自前の推論の数倍速い）。
+`--engine builtin` で自前の推論に戻せます。短い動画を 1 本だけなら、GPU マシンの起動を待つぶん Fargate のほうが早く終わることもあります。
+
+### 3-5. 使い始める
 
 1. `https://<関数 URL>/html/admin_login.html` に管理者（`ADMIN_USER`）で入り、会社・メンバー設定で会社を作って、
    使う人のメールアドレス（Safie アカウント）をメンバーに足す

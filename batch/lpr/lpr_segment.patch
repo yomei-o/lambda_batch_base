@@ -1,0 +1,17 @@
+diff --git a/src/lpr_analyzer.hpp b/src/lpr_analyzer.hpp
+index 290e8de..2f0bb12 100644
+--- a/src/lpr_analyzer.hpp
++++ b/src/lpr_analyzer.hpp
+@@ -257,6 +257,12 @@ class Analyzer {
+     last_full_ = false;
+   }
+ 
++  // Put the full-frame grid at t, t + coarse_interval, ... (to cut a long video into pieces that
++  // sample the same moments as one pass over it would).
++  void start_at(double t) { next_coarse_ = t; }
++  // Is a plate being followed right now?
++  bool tracking() const { return !tracks_.empty(); }
++
+   // Does the analyzer want the frame at time t (seconds)? Frames it does not want are skipped
+   // without being converted.
+   bool wants(double t) const {

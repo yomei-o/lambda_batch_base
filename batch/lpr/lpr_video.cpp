@@ -10,8 +10,10 @@
 // 同梱の mediakit（FFmpeg 7.1.1 を平坦化したもの）なので、ffmpeg コマンドは要らない。
 //
 // 長い動画は時間で N 個に分けて、スレッドごとに別の reader / decoder / 解析器で並べて解く。
-// 区間 k は [start_k - OVERLAP, end_k) を解き、t_first < start_k の結果は前の区間の担当として捨てる
-// （境目をまたぐ車は前の区間が最後まで追う）。
+// 区間 k は start_k - OVERLAP から解き始め、end_k を過ぎても追っている車がいれば追い終わるまで（最大 TAIL 秒）
+// 続ける。結果は最初に見えた時刻（t_first）が [start_k, end_k) にあるものだけを区間 k が出す。
+// 画面全体を検出する時刻（--coarse の間隔）は、どの区間も --start から数えた同じ時刻にそろえる。
+// こうすると、分け方を変えても 1 本で通したときと同じコマを見る（1 コマしか写らない車も分け方で落ちない）。
 //
 // --models DIR に置くもの（lpr_analyzer_cpp のブラウザ版の「自前学習（BSD）」と同じ組み合わせ）:
 //   plate_det_640.onnx  plate_det_320.onnx  plate_ocr.onnx  plate_corner.onnx  labels.txt
@@ -22,6 +24,7 @@
 #include "mk_codec.h"
 
 #include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -45,6 +48,7 @@
 namespace {
 
 const double OVERLAP = 5.0;  // s。前の区間の終わりから少し前から解き始めて、追跡を立ち上げておく
+const double TAIL = 30.0;    // s。区間の終わりを過ぎて、追っている車を追い続ける長さの上限
 
 std::string arg_of(int argc, char** argv, const char* k, const char* def) {
   for (int i = 1; i + 1 < argc; ++i)
@@ -151,6 +155,7 @@ struct Shared {  // 全スレッドで読むだけのもの
   spec::Spec spec;
   lpa::Config cfg;
   std::string models;
+  double t0 = 0, t1 = 0;  // 解く範囲（--start / --end）
 };
 
 struct Segment {
@@ -218,14 +223,22 @@ void run_segment(const std::string& input, const Shared& sh, Segment& seg, int i
   }
   const double from = std::max(0.0, seg.start - (seg.index > 0 ? OVERLAP : 0.0));
   if (from > 0) reader.seek((int64_t)(from * 1e6));
+  {  // 画面全体を見る時刻を --start からの格子にそろえる（区間の分け方で見るコマが変わらないように）
+    const double ci = sh.cfg.coarse_interval;
+    az.start_at(ci > 0 ? sh.t0 + std::ceil((from - sh.t0) / ci - 1e-9) * ci : from);
+  }
+  const bool last = seg.end > sh.t1;
 
   std::vector<mk::VideoFrame> out;
   auto handle = [&](std::vector<mk::VideoFrame>& frames) -> bool {  // false: 区間の終わりまで来た
     for (mk::VideoFrame& f : frames) {
       const double t = f.pts_us / 1e6;
       if (t < from) continue;  // シーク先の手前のキーフレームから出てくる分
-      if (t >= seg.end) return false;
-      seg.t = t;
+      if (t >= seg.end) {  // 担当の終わり。追っている車がいれば追い終わるまで続ける
+        if (last || t >= sh.t1 || t >= seg.end + TAIL || !az.tracking()) return false;
+      } else {
+        seg.t = t;
+      }
       if (!az.wants(t)) continue;
       const double c0 = now_s();
       if (!conv.convert(f, rgb, mk::PixelFormat::RGB24)) {
@@ -267,7 +280,7 @@ void run_segment(const std::string& input, const Shared& sh, Segment& seg, int i
   }
 #endif
   for (const lpa::Result& r : az.results())
-    if (seg.index == 0 || r.t_first >= seg.start) seg.results.push_back(r);
+    if ((seg.index == 0 || r.t_first >= seg.start) && (last || r.t_first < seg.end)) seg.results.push_back(r);
   seg.t = seg.end;
   seg.done = true;
 }
@@ -344,6 +357,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   // 区間は 60 秒より短くしない（追跡の立ち上がりと重なりの分が無駄になる）
+  sh.t0 = t0, sh.t1 = t1;
   int n = std::max(1, std::min(threads, (int)((t1 - t0) / 60.0)));
   std::vector<Segment> segs(n);
   for (int i = 0; i < n; ++i) {

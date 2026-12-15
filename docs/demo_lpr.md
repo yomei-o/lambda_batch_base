@@ -130,6 +130,9 @@ aws batch register-job-definition --cli-input-json file://deploy/batch/jobdef_cp
 
 4 vCPU / 8 GB で、動画の長さのおよそ 0.6 倍の時間で解析します（15 分の範囲で約 9 分）。長い動画は
 `--threads`（既定は vCPU の数）で時間を区切って並べるので、vCPU を増やせばそのぶん速くなります。
+区切っても結果は 1 本で通したときと同じです。画面全体を見るコマはどの区間も `--start` から数えた同じ時刻にそろえ、
+境目をまたぐ車は前の区間が追い終わるまで（最大 30 秒）追い、車は最初に見えた時刻の区間だけが出します
+（15 分の動画で区間 1・2・3・4・6・8 個を比べて同じ 4 台。最初に見えた時刻が 0.1 秒ずれることはあります）。
 
 ### 3-3. Lambda
 
@@ -200,6 +203,7 @@ Safie でログインするには、OAuth のリダイレクト先 `https://<関
 |---|---|
 | `spec/jobs.json` の `plate` | 手順（argv）とパラメータ（`start` / `end` / `interval`、正規表現で検査） |
 | `batch/lpr/lpr_video.cpp` | mp4 → plates.csv / plates.json / progress.json |
+| `batch/lpr/fetch.sh` と `*.patch` | lpr_analyzer_cpp を決まったコミットで取って、パッチを 2 つ当てる（`lpr_ort_hook.patch`: 推論を ONNX Runtime に差し替える口、`lpr_segment.patch`: 区間に分けて解くための `start_at` / `tracking`） |
 | `batch/lpr/CMakeLists.txt` | lpr_analyzer_cpp の推論と mediakit（FFmpeg）を静的リンク |
 | `html/lpr/login.html`, `html/lpr/index.html` | このアプリの画面。結果の表とまとめ CSV はここ |
 | `html/app/lbb_app.js`, `html/app/app.css` | 3D マップのデモと共通の部分（ログイン、プロジェクト、複数アップロード、中止・削除） |

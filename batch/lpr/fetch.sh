@@ -14,7 +14,7 @@ git -C lpr_analyzer_cpp fetch -q origin
 git -C lpr_analyzer_cpp checkout -q -f $COMMIT
 # 推論を外（ONNX Runtime + CUDA）に差し替える口を足す（lpr_video を -DLPR_ORT_DIR でビルドしたときに使う。
 # 付けても自前の推論の動きは変わらない）
-git -C lpr_analyzer_cpp apply "$(pwd)/lpr_ort_hook.patch"
+git -C lpr_analyzer_cpp apply "$(pwd)/lpr_ort_hook.patch" "$(pwd)/lpr_segment.patch"
 
 # lpr_analyzer_cpp のブラウザ版の「自前学習（BSD）」と同じ組み合わせ。
 # docs/models/plate_det_v8n_*.onnx（AGPL-3.0）は使わない

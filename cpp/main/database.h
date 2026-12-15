@@ -93,24 +93,34 @@ static inline const sql::connection_config& db_get_config()
 }
 
 #ifdef USE_MYSQL
-// MySQL はスレッド（httplib のワーカー）ごとに 1 本。
+// MySQL もプロセスで 1 本を共有し、API 1 回分を丸ごと排他にする（API_CALL が db_lock_t を取る）。
+// 以前はスレッド（httplib のワーカー、8 本以上）ごとに 1 本だったので、Lambda のインスタンスが数個あるだけで
+// 小さい RDS（db.t4g.micro で約 60）の上限に届いて「Too many connections」になった。
+// Lambda は 1 インスタンスで 1 リクエストずつなので、共有しても遅くならない。
 // しばらく使っていない接続は相手に切られているかもしれないので張り直す。
 static const time_t DB_IDLE_RECONNECT_SEC = 240;
 
-struct db_thread_conn {
+struct db_shared_conn {
     std::unique_ptr<sql::connection> conn;
     time_t last_used = 0;
 };
 
-static inline db_thread_conn& db_thread_slot()
+static inline db_shared_conn& db_shared_slot()
 {
-    thread_local db_thread_conn slot;
+    static db_shared_conn slot;
     return slot;
 }
 
+static inline std::recursive_mutex& db_mutex()
+{
+    static std::recursive_mutex m;
+    return m;
+}
+
+// db_lock_t を持っている間に呼ぶこと
 static inline sql::connection& get_sql_connection()
 {
-    db_thread_conn& s = db_thread_slot();
+    db_shared_conn& s = db_shared_slot();
     time_t now = time(NULL);
     if (s.conn && now - s.last_used > DB_IDLE_RECONNECT_SEC) s.conn.reset();
     if (!s.conn) s.conn = std::make_unique<sql::connection>(db_get_config());
@@ -120,12 +130,13 @@ static inline sql::connection& get_sql_connection()
 
 static inline void db_reset_connection()
 {
-    db_thread_slot().conn.reset();
+    std::lock_guard<std::recursive_mutex> g(db_mutex());
+    db_shared_slot().conn.reset();
 }
 
-// MySQL は接続がスレッドごとなので排他は要らない
 struct db_lock_t {
-    db_lock_t() {}
+    std::lock_guard<std::recursive_mutex> g;
+    db_lock_t() : g(db_mutex()) {}
 };
 #else
 // SQLite は 1 本を共有し、API 1 回分を丸ごと排他にする（API_CALL が取る）

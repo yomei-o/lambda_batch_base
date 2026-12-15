@@ -27,7 +27,10 @@ def _url() -> str:
 
 SQLALCHEMY_DATABASE_URL = _url()
 
-_kw = {"pool_pre_ping": True, "pool_recycle": int(os.environ.get("DB_POOL_RECYCLE", "240"))}
+# 接続は少なく（既定は常時 1 本、混んだときだけ 2 本まで）。小さい RDS は上限が約 60 で、
+# Lambda のインスタンスごとに張るので、既定の 5 + 10 本ではすぐ「Too many connections」になる
+_kw = {"pool_pre_ping": True, "pool_recycle": int(os.environ.get("DB_POOL_RECYCLE", "240")),
+       "pool_size": int(os.environ.get("DB_POOL_SIZE", "1")), "max_overflow": int(os.environ.get("DB_MAX_OVERFLOW", "1"))}
 if SQLALCHEMY_DATABASE_URL.startswith("sqlite"):
     # SQLite はスレッド間で接続を共有できないので check_same_thread を切る
     _kw = {"connect_args": {"check_same_thread": False}}

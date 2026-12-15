@@ -14,7 +14,7 @@
 using json = nlohmann::json;
 using namespace httplib;
 
-// API 1 回分。SQLite のときは db_lock_t が全体を排他にする（MySQL は接続がスレッドごと）。
+// API 1 回分。db_lock_t が全体を排他にする（DB の接続はプロセスで 1 本。SQLite も MySQL も）。
 // 例外が出たら MySQL の接続を捨てて次で張り直す。
 #define API_CALL(func) \
         std::string auth = get_auth(req); \

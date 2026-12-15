@@ -11,25 +11,19 @@
 * アップロードは presigned URL で S3 へ直接（Lambda を通さない）。
 * exe は VS 2022（mingw だとウイルス誤検知で消える）。
 
-## できていること（2026-12-14）
+## できていること（2026-12-15）
 
-* 元の server_sample から rapidsos とカメラ代理を外し、ログインはローカル + OAuth（DB に state、
-  チケット方式あり）。api_user / api_object / index に「Safieアカウントでログイン」
-* lambda-adapter を書き直し（Cookie、複数 Set-Cookie、x-amzn-request-context の付け直しと偽装除去、
-  readiness、全メソッド、HTTP 以外は /events、テキスト応答は base64 にしない、変なイベントで落ちない）
-* upload / job API（S3 マルチパート or ローカル）、AWS Batch 投入、ワーカー C++/Python
-* テスト: e2e 4 通り、OAuth（偽の認可サーバ）両サーバ、adapter 10 項目、SigV4 一致 — すべて PASS
-* **本物の Safie アカウントで api_user.html / api_object.html にログインできた**（ローカルアカウントも、C++ サーバ port 8000、ユーザー確認 2026-12-14）
+* ログイン（ローカル + Safie OAuth）、会社ごとの共有、presigned URL での GB 級アップロード、ジョブ（ローカル / AWS Batch
+  の CPU と GPU）、プロジェクト、中止・削除。C++ / Python のサーバとワーカーは同じ API
+* Gradio の画面（`client/gradio_app.py`、C++ 版 `client/gradio_app.cpp`）
+* AWS（Lambda 2 つ、S3 + S3 Files、RDS、Batch の Fargate と GPU）で動いている。作り方は `docs/aws_setup.md`
+* デモ 2 つ: 車番認識（`html/lpr/`、`docs/demo_lpr.md`）、360° 動画から 3D マップ＋写真の撮影位置
+  （`html/pano3d/`、`docs/demo_pano3d.md`）。どちらも AWS で確認済み
 
 ## 次にやること
 
-1. gradio UI（`ui/gradio_app.py`）と gradio_cpp UI（`ui/gradio_app.cpp`）。`client/lbb_client.py` を使う
-2. Lambda へ載せる
-   * C++: WSL（Ubuntu）か Docker で AL2023 向けにビルド、`bootstrap` が lambda_server と lambda-adapter を起動
-   * Python: python3.12 ランタイム + `AWS_LAMBDA_EXEC_WRAPPER` の bootstrap で uvicorn と lambda-adapter
-3. AWS Batch: ECR イメージ（ワーカー + ffmpeg + colmap）、コンピュート環境（プライベートサブネット）、
-   キュー、S3 Files をマウントするジョブ定義。端から端まで試す
-4. Lambda 上での実際の OAuth ログイン（ローカルは確認済み）
+* 車番認識の推論を AWS では GPU に（ONNX Runtime + CUDA）。時間の 96% が推論（15 分の動画、4 スレッドで実測）
+* docs/aws_setup.md の「未確認」を減らす
 
 ## 気をつけること
 

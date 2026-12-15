@@ -3,7 +3,7 @@
 #   pano2rig     360°（または VR180）の 1 枚 → 仮想ピンホール N 枚 + COLMAP の rig_config.json
 #   ply2scene    点群 + 位置 → ビューアの scene.p3d / scene.p3d.json
 #
-#   cmake -S batch/pano3d -B build-pano3d -DCMAKE_BUILD_TYPE=Release && cmake --build build-pano3d -j
+#   cmake -S batch/pano3d -B build-p3d -DCMAKE_BUILD_TYPE=Release && cmake --build build-p3d -j
 #   x86_64 へのクロスビルド: -DCMAKE_TOOLCHAIN_FILE=deploy/lambda/toolchain-x86_64.cmake
 cmake_minimum_required(VERSION 3.16)
 project(pano3d_tools C CXX)

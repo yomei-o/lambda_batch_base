@@ -184,6 +184,18 @@ def main():
         except Exception as e:
             ok = False
             print("FAIL server=%s %r" % (srv, e), flush=True)
+            # 時間切れのジョブなら、そのフォルダの中身（status.json、log.txt）を出す
+            import re
+            m = re.search(r"job ([0-9a-f]{32}): timed out", str(e))
+            if m:
+                jd = os.path.join(wd, "data", "jobs", m.group(1))
+                print("job dir:", os.listdir(jd) if os.path.isdir(jd) else "missing")
+                for fn in ("status.json", "log.txt", "job.json"):
+                    try:
+                        with open(os.path.join(jd, fn), encoding="utf-8", errors="replace") as f:
+                            print("--- %s\n%s" % (fn, f.read()[-1500:]))
+                    except OSError:
+                        pass
             try:
                 with open(os.path.join(wd, "server.log"), encoding="utf-8", errors="replace") as f:
                     print(f.read()[-2000:])

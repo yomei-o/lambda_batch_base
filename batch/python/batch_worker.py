@@ -35,7 +35,15 @@ def write_json(path, obj):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(obj, f, ensure_ascii=False, indent=2, sort_keys=True)
-    os.replace(tmp, path)
+    # Windows では読む側（サーバ）が開いている瞬間に置き換えが失敗するので、少し待ってやり直す
+    for i in range(100):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if i == 99:
+                raise
+            time.sleep(0.02)
 
 
 class Job:

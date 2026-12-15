@@ -5,7 +5,7 @@
   "containerProperties": {
     "image": "public.ecr.aws/docker/library/python:3.12-slim",
     "command": ["sh", "-c",
-      "rm -rf /tmp/lpr && cp -r /mnt/data/_app/lpr /tmp/lpr && chmod +x /tmp/lpr/lpr_video && cp /mnt/data/_app/batch_worker /tmp/w && chmod +x /tmp/w && exec /tmp/w --data-root /mnt/data --spec /mnt/data/_app/jobs.json --job \"$0\"",
+      "rm -rf /tmp/lpr && if [ -d /mnt/data/_app/lpr ]; then cp -r /mnt/data/_app/lpr /tmp/lpr && chmod +x /tmp/lpr/lpr_video; fi && cp /mnt/data/_app/batch_worker /tmp/w && chmod +x /tmp/w && exec /tmp/w --data-root /mnt/data --spec /mnt/data/_app/jobs.json --job \"$0\"",
       "Ref::job_id"],
     "environment": [
       {"name": "LPR_DIR", "value": "/tmp/lpr"},

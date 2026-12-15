@@ -3,6 +3,8 @@
 #   Linux（Batch 用。全部静的リンクなので、どのコンテナでも動く）:
 #     cmake -S batch/lpr -B build-lpr -DCMAKE_BUILD_TYPE=Release && cmake --build build-lpr -j
 #   x86_64 へのクロスビルド: -DCMAKE_TOOLCHAIN_FILE=deploy/lambda/toolchain-x86_64.cmake
+#   GPU（AWS 用）: -DLPR_ORT_DIR=<onnxruntime-linux-x64-gpu_cuda12-*> で ONNX Runtime を使う版になる
+#     （そのときは静的リンクにしない。libonnxruntime*.so は実行ファイルの隣の ort/ から読む）
 cmake_minimum_required(VERSION 3.16)
 project(lpr_video C CXX)
 
@@ -31,6 +33,18 @@ target_include_directories(lpr_video PRIVATE ${LPA_DIR}/src ${LPR_DIR}/pure ${LP
                                              ${LPR_DIR}/pure/third_party/eigen_flat)
 target_compile_definitions(lpr_video PRIVATE USE_EIGEN)
 target_link_libraries(lpr_video PRIVATE mk_codec)
+set(LPR_ORT_DIR "" CACHE PATH "ONNX Runtime（展開したリリース）の場所。空なら自前の推論だけ")
+if(LPR_ORT_DIR)
+  target_compile_definitions(lpr_video PRIVATE LPR_ORT)
+  target_include_directories(lpr_video PRIVATE ${LPR_ORT_DIR}/include)
+  if(MSVC)
+    target_link_libraries(lpr_video PRIVATE ${LPR_ORT_DIR}/lib/onnxruntime.lib)
+  else()
+    target_link_libraries(lpr_video PRIVATE ${LPR_ORT_DIR}/lib/libonnxruntime.so)
+    set_target_properties(lpr_video PROPERTIES BUILD_RPATH "\$ORIGIN/ort" INSTALL_RPATH "\$ORIGIN/ort")
+  endif()
+endif()
+
 if(MSVC)
   target_compile_options(lpr_video PRIVATE /utf-8 /O2 /arch:AVX2)
 else()
@@ -42,10 +56,15 @@ else()
   else()
     target_compile_definitions(lpr_video PRIVATE EIGEN_DONT_VECTORIZE)  # 平坦化 Eigen に NEON は入っていない
   endif()
-  target_link_options(lpr_video PRIVATE -static)
+  if(LPR_ORT_DIR)
+    # ONNX Runtime は共有ライブラリなので全部静的にはできない。C++ の実行時ライブラリだけ静的に
+    target_link_options(lpr_video PRIVATE -static-libstdc++ -static-libgcc)
+  else()
+    target_link_options(lpr_video PRIVATE -static)
+  endif()
   # Ubuntu のクロス用 glibc は libm.a がホスト側の絶対パス（/usr/lib/<triple>/libm-*.a）を指すリンカスクリプトで、
   # -static だと見つからない。sysroot の中の実体を指す libm.a を作って先に見つけさせる
-  if(CMAKE_CROSSCOMPILING AND CMAKE_FIND_ROOT_PATH)
+  if(CMAKE_CROSSCOMPILING AND CMAKE_FIND_ROOT_PATH AND NOT LPR_ORT_DIR)  # 静的リンクのときだけ
     list(GET CMAKE_FIND_ROOT_PATH 0 _root)
     file(GLOB _libm_real ${_root}/lib/libm-2.*.a)
     if(_libm_real AND EXISTS ${_root}/lib/libmvec.a)

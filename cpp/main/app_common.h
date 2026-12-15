@@ -2,6 +2,7 @@
 #ifndef APP_COMMON_H_
 #define APP_COMMON_H_
 
+#include <chrono>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -9,6 +10,7 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "aws_sigv4.h"
@@ -170,12 +172,13 @@ inline bool write_file(const fs::path& p, const std::string& data)
         f.write(data.data(), (std::streamsize)data.size());
         if (!f) return false;
     }
-    fs::rename(tmp, p, ec);
-    if (ec) {
-        fs::remove(tmp, ec);
-        return false;
+    for (int i = 0; i < 100; ++i) {  // Windows では読む側が開いている瞬間に失敗するので、少し待ってやり直す
+        fs::rename(tmp, p, ec);
+        if (!ec) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
-    return true;
+    fs::remove(tmp, ec);
+    return false;
 }
 
 inline json read_json_file(const fs::path& p)

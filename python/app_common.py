@@ -90,10 +90,19 @@ def write_file(path: str, data) -> bool:
         tmp = path + ".tmp" + random_hex(4)
         with open(tmp, "wb") as f:
             f.write(data)
-        os.replace(tmp, path)
-        return True
     except OSError:
         return False
+    for _ in range(100):   # Windows では読む側が開いている瞬間に失敗するので、少し待ってやり直す
+        try:
+            os.replace(tmp, path)
+            return True
+        except OSError:
+            time.sleep(0.02)
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
+    return False
 
 
 def read_json_file(path: str):

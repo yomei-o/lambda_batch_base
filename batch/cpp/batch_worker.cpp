@@ -63,8 +63,15 @@ static void write_json(const fs::path& p, const json& j)
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         f << j.dump(2);
     }
+    // Windows では読む側（サーバ）が開いている瞬間に置き換えが失敗するので、少し待ってやり直す。
+    // 失敗したまま捨てると、最後の SUCCEEDED が書かれずに RUNNING のまま残る
     std::error_code ec;
-    fs::rename(tmp, p, ec);
+    for (int i = 0; i < 100; ++i) {
+        fs::rename(tmp, p, ec);
+        if (!ec) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    std::fprintf(stderr, "cannot replace %s: %s\n", p.string().c_str(), ec.message().c_str());
 }
 
 static json read_json(const fs::path& p)

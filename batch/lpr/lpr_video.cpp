@@ -1,7 +1,10 @@
 // MP4 → ナンバープレートの一覧（CSV と JSON）。Batch の「plate」ジョブが使う。
 //
-//   lpr_video --models DIR --out DIR [--threads N] [--start S] [--end S] [--coarse 0.5] input.mp4
+//   lpr_video --models DIR --out DIR [--threads N] [--start S] [--end S] [--coarse 0.5] [--engine E] input.mp4
 //
+// 推論は既定で自前のインタプリタ（CPU、依存なし）。-DLPR_ORT_DIR=<ONNX Runtime> でビルドすると ONNX Runtime も
+// 使えて、既定がそちらになる（--engine ort。CUDA が使えれば GPU、無ければ CPU と言って CPU で）。
+// --engine builtin で自前のものに戻せる。モデル（onnx）はどちらも同じ。
 // 中身は lpr_analyzer_cpp（https://github.com/yomei-o/lpr_analyzer_cpp）のブラウザ版と同じ解析
 // （lpr_analyzer.hpp: yolo_lpr_cpp の検出・4 隅補正・認識 ＋ 追跡）。MP4 の読み込みと H.264 のデコードは
 // 同梱の mediakit（FFmpeg 7.1.1 を平坦化したもの）なので、ffmpeg コマンドは要らない。
@@ -23,6 +26,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <sstream>
@@ -31,6 +35,11 @@
 #include <vector>
 #ifdef _OPENMP
 #include <omp.h>
+#endif
+#ifdef LPR_ORT
+#include <map>
+#include <memory>
+#include <onnxruntime_cxx_api.h>
 #endif
 
 namespace {
@@ -54,7 +63,89 @@ double now_s() {
   return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+#ifdef LPR_ORT
+// ---- ONNX Runtime: onx::run_onnx の差し替え口（batch/lpr/lpr_ort_hook.patch）から呼ばれる ----
+// グラフ（onx::Graph のアドレス）ごとに 1 つのセッション。区間のスレッドはそれぞれ自分のグラフを持つ
+struct OrtSession {
+  std::unique_ptr<Ort::Session> s;
+  std::vector<std::string> in, out;
+};
+std::mutex ort_mu;
+std::map<const onx::Graph*, OrtSession> ort_sessions;
+std::atomic<bool> ort_said{false};
+
+Ort::Env& ort_env() {
+  static Ort::Env e(ORT_LOGGING_LEVEL_WARNING, "lpr_video");
+  return e;
+}
+
+#ifdef _WIN32
+std::wstring ort_path(const std::string& s) { return std::wstring(s.begin(), s.end()); }  // モデルの場所は ASCII
+#else
+const std::string& ort_path(const std::string& s) { return s; }
+#endif
+
+// cuda: CUDA を試す（失敗したら CPU で続けて、そう言う）
+bool ort_open(const onx::Graph* g, const std::string& path, bool cuda, std::string& err) {
+  try {
+    Ort::SessionOptions so;
+    so.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+    so.SetIntraOpNumThreads(1);  // CPU のときも区間のスレッドで並べる
+    std::string dev = "CPU";
+    if (cuda) {
+      try {
+        OrtCUDAProviderOptions co{};
+        so.AppendExecutionProvider_CUDA(co);
+        dev = "CUDA";
+      } catch (const Ort::Exception& e) {
+        if (!ort_said.exchange(true)) std::fprintf(stderr, "inference: CUDA is not available (%s); using CPU\n", e.what());
+      }
+    }
+    OrtSession os;
+    os.s = std::make_unique<Ort::Session>(ort_env(), ort_path(path).c_str(), so);
+    Ort::AllocatorWithDefaultOptions al;
+    for (size_t i = 0; i < os.s->GetInputCount(); ++i) os.in.push_back(os.s->GetInputNameAllocated(i, al).get());
+    for (size_t i = 0; i < os.s->GetOutputCount(); ++i) os.out.push_back(os.s->GetOutputNameAllocated(i, al).get());
+    if (os.in.size() != 1) {
+      err = path + ": expected 1 input";
+      return false;
+    }
+    if (dev == "CUDA" && !ort_said.exchange(true)) std::fprintf(stderr, "inference: onnxruntime %s, CUDA\n", OrtGetApiBase()->GetVersionString());
+    std::lock_guard<std::mutex> lk(ort_mu);
+    ort_sessions[g] = std::move(os);
+    return true;
+  } catch (const Ort::Exception& e) {
+    err = path + ": " + e.what();
+    return false;
+  }
+}
+
+bool ort_run(const onx::Graph& g, const Tensor& x, std::map<std::string, Tensor>& out) {
+  OrtSession* os = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(ort_mu);
+    auto it = ort_sessions.find(&g);
+    if (it == ort_sessions.end()) return false;
+    os = &it->second;
+  }
+  static const Ort::MemoryInfo mi = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+  Ort::Value in = Ort::Value::CreateTensor<float>(mi, x->data.data(), x->data.size(), x->shape.data(), x->shape.size());
+  const char* in_name = os->in[0].c_str();
+  std::vector<const char*> out_names;
+  for (const std::string& n : os->out) out_names.push_back(n.c_str());
+  std::vector<Ort::Value> r = os->s->Run(Ort::RunOptions{nullptr}, &in_name, &in, 1, out_names.data(), out_names.size());
+  for (size_t i = 0; i < r.size(); ++i) {
+    const auto info = r[i].GetTensorTypeAndShapeInfo();
+    const float* p = r[i].GetTensorData<float>();
+    out[os->out[i]] = from_data(info.GetShape(), std::vector<float>(p, p + info.GetElementCount()));
+  }
+  return true;
+}
+#endif
+
 struct Shared {  // 全スレッドで読むだけのもの
+  bool ort = false;   // ONNX Runtime で推論する
+  bool cuda = true;   // そのとき CUDA を試す
   spec::Spec spec;
   lpa::Config cfg;
   std::string models;
@@ -65,6 +156,7 @@ struct Segment {
   double start = 0, end = 0;  // 担当（end は含まない）
   double t = 0;               // いまどこまで進んだか
   int analyzed = 0;
+  double t_decode = 0, t_convert = 0, t_analyze = 0;  // 区間ごとの所要（秒。どこに時間がかかるかをログに出す）
   bool done = false;
   std::string error;
   std::vector<lpa::Result> results;
@@ -86,6 +178,19 @@ void run_segment(const std::string& input, const Shared& sh, Segment& seg, int i
     seg.done = true;
     return;
   }
+#ifdef LPR_ORT
+  if (sh.ort) {
+    std::string err;
+    const std::pair<const onx::Graph*, const char*> gs[] = {
+        {&det640, "plate_det_640.onnx"}, {&det320, "plate_det_320.onnx"}, {&ocr, "plate_ocr.onnx"}, {&corner, "plate_corner.onnx"}};
+    for (const auto& [g, f] : gs)
+      if (!g->nodes.empty() && !ort_open(g, sh.models + "/" + f, sh.cuda, err)) {
+        seg.error = "onnxruntime: " + err;
+        seg.done = true;
+        return;
+      }
+  }
+#endif
   lpa::Models m;
   m.det_full = &det640;
   m.det_roi = &det320;
@@ -120,11 +225,15 @@ void run_segment(const std::string& input, const Shared& sh, Segment& seg, int i
       if (t >= seg.end) return false;
       seg.t = t;
       if (!az.wants(t)) continue;
+      const double c0 = now_s();
       if (!conv.convert(f, rgb, mk::PixelFormat::RGB24)) {
         seg.error = "pixel conversion failed";
         return false;
       }
+      const double c1 = now_s();
       az.process(m, rgb.data[0], rgb.width, rgb.height, t);
+      seg.t_convert += c1 - c0;
+      seg.t_analyze += now_s() - c1;
       ++seg.analyzed;
     }
     return true;
@@ -134,7 +243,10 @@ void run_segment(const std::string& input, const Shared& sh, Segment& seg, int i
   while (more && reader.read(p)) {
     if (p.type != mk::MediaType::Video) continue;
     out.clear();
-    if (!dec.decode(p, out)) {
+    const double d0 = now_s();
+    const bool ok = dec.decode(p, out);
+    seg.t_decode += now_s() - d0;
+    if (!ok) {
       seg.error = "decode: " + dec.error();
       break;
     }
@@ -172,6 +284,10 @@ int main(int argc, char** argv) {
     return 2;
   }
 
+  {
+    std::error_code ec;
+    std::filesystem::create_directories(outdir, ec);  // 無ければ作る（手で試すとき）
+  }
   Shared sh;
   sh.models = models;
   sh.spec = spec::parse(read_text(models + "/labels.txt"));
@@ -182,6 +298,25 @@ int main(int argc, char** argv) {
   sh.cfg.coarse_interval = std::atof(arg_of(argc, argv, "--coarse", "0.5").c_str());
   sh.cfg.dense_interval = std::atof(arg_of(argc, argv, "--dense", "0.2").c_str());
   sh.cfg.min_legible = (float)std::atof(arg_of(argc, argv, "--min-legible", "0.5").c_str());
+#ifdef LPR_ORT
+  const std::string engine = arg_of(argc, argv, "--engine", "ort");
+  sh.ort = engine == "ort" || engine == "ort-cpu";
+  sh.cuda = engine == "ort";
+  if (sh.ort) onx::external_runner() = &ort_run;
+#else
+  const std::string engine = arg_of(argc, argv, "--engine", "builtin");
+#endif
+  if (engine != "builtin" && !sh.ort) {
+    std::fprintf(stderr, "unknown --engine %s (this build: builtin%s)\n", engine.c_str(),
+#ifdef LPR_ORT
+                 ", ort, ort-cpu"
+#else
+                 ""
+#endif
+    );
+    return 2;
+  }
+  if (!sh.ort) std::fprintf(stderr, "inference: builtin (CPU)\n");
 
   double duration = 0;
   {
@@ -270,7 +405,9 @@ int main(int argc, char** argv) {
   std::ofstream(outdir + "/plates.csv", std::ios::binary) << csv;
   std::ofstream(outdir + "/plates.json", std::ios::binary) << js;
   int frames = 0;
-  for (auto& s : segs) frames += s.analyzed;
+  double td = 0, tc = 0, ta = 0;
+  for (auto& s : segs) frames += s.analyzed, td += s.t_decode, tc += s.t_convert, ta += s.t_analyze;
+  std::fprintf(stderr, "time (sum over segments): decode %.0f s, convert %.0f s, analyze %.0f s\n", td, tc, ta);
   std::fprintf(stderr, "done: %zu plates, %d frames analysed, %.0f s\n", all.size(), frames, now_s() - w0);
   return 0;
 }

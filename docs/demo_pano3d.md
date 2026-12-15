@@ -76,7 +76,7 @@ cmake -S batch/pano3d -B build-p3d-x64 -DCMAKE_BUILD_TYPE=Release \
 cmake --build build-p3d-x64 -j
 ```
 
-できるのは完全に静的リンクした 3 本です（COLMAP の公式イメージの中でもそのまま動く）:
+できるのは完全に静的リンクした 4 本です（COLMAP の公式イメージの中でもそのまま動く）:
 
 | 道具 | 中身 |
 |---|---|
@@ -101,7 +101,8 @@ em++ -O3 -msimd128 -std=c++17 batch/pano3d/pano3d_wasm/viewer/wasm_main.cpp batc
 
 ```sh
 cmake -S cpp -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
-mkdir -p p3d && cp build-p3d/pano_frames build-p3d/pano2rig build-p3d/ply2scene batch/pano3d/pano3d.sh p3d/
+mkdir -p p3d && cp build-p3d/pano_frames build-p3d/pano2rig build-p3d/ply2scene build-p3d/photo2markers \
+      batch/pano3d/pano3d.sh batch/pano3d/pano3d_photos.sh p3d/
 PANO3D_DIR=$PWD/p3d ADMIN_PASSWORD=pw PORT=8000 \
   WORKER_CMD="build/batch_worker --spec spec/jobs.json" build/lambda_server
 

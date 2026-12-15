@@ -237,11 +237,14 @@ FFmpeg は LGPL 2.1 で、静的リンクしているので、配るときは FF
 * S3 のキーは `uploads/<会社の guid>/<upload_id>/<ファイル名>`
 
 ジョブのフォルダ: `DATA_ROOT/jobs/<job_id>/{job.json, status.json, log.txt, out/, cancel}`。
-アップロードしたファイル: `DATA_ROOT/uploads/<ユーザの hash>/<upload_id>/<ファイル名>`（S3 のキーと同じ）。
+アップロードしたファイル: `DATA_ROOT/uploads/<会社の guid>/<upload_id>/<ファイル名>`（S3 のキーと同じ）。
 
 ## テスト
 
+ブラウザを使うテストには Playwright が要ります（ほかに `test_gradio.py` は `gradio_client`、`sigv4_vs_botocore.py` は `botocore`）:
+
 ```sh
+pip install -r python/requirements.txt playwright && python -m playwright install chromium
 python tests/test_e2e_local.py     # C++/Python サーバ × C++/Python ワーカーの 4 通りで、アップロード〜解析〜ダウンロード
 python tests/test_projects.py      # プロジェクトとジョブの削除（走っているジョブの削除も）を両サーバで
 python tests/test_apps_ui.py       # デモのアプリ（lpr / pano3d）をブラウザで: プロジェクト・2 本まとめて・CSV・削除
@@ -256,7 +259,13 @@ python tests/sigv4_vs_botocore.py  # SigV4: Python と botocore が一致
 
 ## AWS に置くとき
 
+**一から置くときは [docs/aws_setup.md](docs/aws_setup.md)**（VPC・IAM・S3・S3 Files・DB・Lambda・Batch を順にコマンドで）。
+ここはその要点です。
+
 必要なもの（環境変数の例は `deploy/example.env`。値はリポジトリに入れない）:
+
+* MySQL 互換の DB（RDS for MySQL など。テーブルはサーバが最初に作る）。Lambda 用の C++ は `-DUSE_MYSQL=ON` でビルドし、
+  `libmysqlclient.so` を zip に入れる（`deploy/lambda/package.sh`、入手方法は docs/aws_setup.md）
 
 * VPC のプライベートサブネットに Lambda と Batch、NAT（OAuth の認可サーバへ出るため）、S3 ゲートウェイエンドポイント
 * S3 バケット: バージョニング有効（S3 Files の条件）、CORS で `PUT` を許可し `ExposeHeaders: ETag`、

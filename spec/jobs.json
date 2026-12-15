@@ -6,6 +6,8 @@
     "          {パラメータ名}=params の値（無ければ default） ${ENV}=ワーカーの環境変数",
     "builtin は外部コマンドを使わずワーカー自身が行う処理（probe）。",
     "batch: \"gpu\" なら AWS Batch では BATCH_JOB_QUEUE_GPU / BATCH_JOB_DEFINITION_GPU に出す（無ければ既定）。",
+    "  名前は何でもよく、\"gpu_lpr\" なら BATCH_JOB_QUEUE_GPU_LPR / BATCH_JOB_DEFINITION_GPU_LPR。手元（JOB_RUNNER=local）では使わない。",
+    "  plate は gpu_lpr: GPU 用にビルドした lpr_video（ONNX Runtime + CUDA）を置いたジョブ定義に出す。置かなければ既定（CPU）のまま。",
     "viewer: 結果をブラウザで見るページ（サーバからの相対 URL、{job_id} を置き換える）。画面がリンクを出す。",
     "params の job_type: 値は同じ会社の、その種類の、完了したジョブの job_id でなければならない（ほかの会社の結果を指せない）。",
     "パラメータの値は pattern に合うものだけ受け付ける（既定は英数字と . _ : - で 64 文字まで）。"
@@ -64,6 +66,7 @@
     },
     "plate": {
       "title": "ナンバープレート認識（サンプル。mp4 → plates.csv）",
+      "batch": "gpu_lpr",
       "params": {
         "interval": {"default": "0.5", "pattern": "^[0-9]+(\\.[0-9]+)?$", "title": "全体を探す間隔（秒）"},
         "start": {"default": "0", "pattern": "^[0-9]+(\\.[0-9]+)?$", "title": "開始（秒）"},

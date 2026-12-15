@@ -19,6 +19,68 @@ HOOK = r"""
 //   scene/markers.json        → 同じプロジェクト（?project）で、この地図に写真を足したジョブの markers.json を全部まとめたもの
 const LBB_JOB = params.get('job');
 const LBB_PROJECT = params.get('project');
+// 最初の表示までの読み込みを画面の真ん中に出す（何を読んでいるか、何 % か。大きさが分からなければ何 MB 読んだか）。
+// 最初の 1 枚が描けたら（#stats に「幅×高さ」が出たら）消す。そのあとの写真の読み込みには出さない。
+const lbbProgress = (() => {
+  if (!LBB_JOB) return { set() {}, file(r) { return r; } };
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:20;min-width:300px;' +
+                      'padding:16px 20px;border-radius:10px;background:rgba(20,22,26,.9);color:#e6e6e6;' +
+                      'font:14px system-ui,sans-serif;text-align:center';
+  const msg = document.createElement('div');
+  const bar = document.createElement('div');
+  bar.style.cssText = 'height:6px;margin-top:10px;border-radius:3px;background:#3a3d44;overflow:hidden';
+  const fill = document.createElement('div');
+  fill.style.cssText = 'height:100%;width:0;background:#4aa3ff;transition:width .2s';
+  bar.appendChild(fill); box.append(msg, bar);
+  msg.textContent = '3D マップを開いています…';
+  document.body.appendChild(box);
+  let done = false;
+  const size = (n, unit) => unit >= 1048576 ? (n / 1048576).toFixed(1) : Math.ceil(n / 1024);
+  const NAMES = [[/^scene\.p3d$/, '点群'], [/^scene\.p3d\.json$/, '撮影位置'], [/markers\.json$/, '写真の位置'],
+                 [/^pano\//, '撮影位置の写真'], [/^__job\//, '足した写真']];
+  const nameOf = (path) => (NAMES.find(([re]) => re.test(path)) || [0, path])[1];
+  const set = (text, frac) => {
+    if (done) return;
+    msg.textContent = text;
+    bar.style.visibility = frac == null ? 'hidden' : 'visible';
+    if (frac != null) fill.style.width = (Math.min(1, frac) * 100).toFixed(1) + '%';
+  };
+  const watch = () => {
+    const st = document.getElementById('stats');
+    if (!st) return setTimeout(watch, 100);
+    new MutationObserver(() => {
+      const t = st.textContent;
+      if (/\d×\d/.test(t)) { done = true; box.remove(); }
+      else if (/fail|invalid|失敗/.test(t)) set(t, null);
+    }).observe(st, { childList: true, characterData: true, subtree: true });
+  };
+  watch();
+  // 本体を数えながら読む Response にする（中身はそのまま）
+  const file = (res, path) => {
+    if (done || !res.ok || !res.body) return res;
+    const total = +res.headers.get('Content-Length') || 0;
+    const label = nameOf(path);
+    let got = 0;
+    const show = () => {
+      const u = Math.max(total, got), un = u >= 1048576 ? 'MB' : 'KB';
+      set(total ? `${label}を読み込み中 ${Math.floor(got / total * 100)}%（${size(got, u)} / ${size(total, u)} ${un}）`
+                : `${label}を読み込み中 ${size(got, u)} ${un}`, total ? got / total : null);
+    };
+    show();
+    const reader = res.body.getReader();
+    const body = new ReadableStream({
+      async pull(c) {
+        const { done: end, value } = await reader.read();
+        if (end) { c.close(); return; }
+        got += value.length; show(); c.enqueue(value);
+      },
+      cancel(r) { return reader.cancel(r); },
+    });
+    return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+  };
+  return { set, file };
+})();
 if (LBB_JOB) {
   const m = /(?:^|&)t=([^&]+)/.exec(location.hash.slice(1));
   if (m) { sessionStorage.setItem('access_token', decodeURIComponent(m[1])); history.replaceState(null, '', location.pathname + location.search); }
@@ -37,10 +99,11 @@ if (LBB_JOB) {
       if (j.status === 'success' || !String(j.message || '').includes('not yet synced')) break;
       const st = document.getElementById('stats');
       if (st) st.textContent = '結果が S3 に出るのを待っています（約 1 分）…';
+      lbbProgress.set('結果が S3 に出るのを待っています（約 1 分）…', null);
       await new Promise(ok => setTimeout(ok, 5000));
     }
     if (j.status !== 'success') return new Response(j.message || 'not found', { status: 404 });
-    return plainFetch(new URL(j.url, location.href).href, o);
+    return lbbProgress.file(await plainFetch(new URL(j.url, location.href).href, o), path.startsWith('query/') ? '__job/' : path);
   };
   const markersFetch = async () => {
     if (!LBB_PROJECT) return new Response('no project', { status: 404 });

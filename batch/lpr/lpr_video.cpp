@@ -88,6 +88,7 @@ const std::string& ort_path(const std::string& s) { return s; }
 // cuda: CUDA を試す（失敗したら CPU で続けて、そう言う）
 bool ort_open(const onx::Graph* g, const std::string& path, bool cuda, std::string& err) {
   try {
+    ort_env();  // 先に Env を作る（無いまま CUDA を足すと「DefaultLogger が無い」で失敗する）
     Ort::SessionOptions so;
     so.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
     so.SetIntraOpNumThreads(1);  // CPU のときも区間のスレッドで並べる

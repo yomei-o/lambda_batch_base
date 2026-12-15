@@ -236,7 +236,8 @@ zip を更新すれば `/html/pano3d/` の画面とビューアも入ります�
 ## うまくいかないとき
 
 * **ジョブが RUNNABLE のまま**: GPU インスタンスの上限（Service Quotas）が 0、そのリージョン・AZ に g5 が無い、
-  コンピューティング環境の `maxvCpus` が足りない
+  コンピューティング環境の `maxvCpus` が足りない。**g5 の在庫切れ**（Auto Scaling の履歴に `InsufficientInstanceCapacity`）
+  もある。実際に 17 分待った。ひな形は在庫切れに備えて g6.xlarge（L4）と g4dn.xlarge（T4）も使えるようにしてある
 * **`mkdir: cannot create directory '/mnt/data/jobs/<id>/out': Permission denied`**: S3 に直接 `jobs/<id>/job.json`
   を置いて試したとき。`jobs/<id>/` に所有者のメタデータ（`file-owner: 1000` など）が要る。サーバ経由なら起きない
 * **位置合わせで撮影位置が少ない**: コマどうしの重なりが足りないと位置が決まりません。`fps`（切り出す枚数）を上げると

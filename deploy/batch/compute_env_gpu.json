@@ -7,7 +7,7 @@
     "allocationStrategy": "BEST_FIT_PROGRESSIVE",
     "minvCpus": 0,
     "maxvCpus": 16,
-    "instanceTypes": ["g5.xlarge", "g5.2xlarge"],
+    "instanceTypes": ["g5.xlarge", "g5.2xlarge", "g6.xlarge", "g4dn.xlarge"],
     "subnets": ["<プライベートサブネット 1>", "<プライベートサブネット 2>"],
     "securityGroupIds": ["<Batch のセキュリティグループ>"],
     "instanceRole": "<ecsInstanceRole のインスタンスプロファイルの ARN>",

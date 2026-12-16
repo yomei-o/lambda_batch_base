@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ずんだもんと学ぶ lambda_batch_base</title>
+<meta name="claude:search" content="数 GB の動画をブラウザから S3 へ直接上げて AWS Batch で解析する lambda_batch_base のしくみを、ずんだもんと四国めたんの会話で解説するページ。presigned URL のマルチパートアップロードのパート数をその場で計算する欄、jobs.json のパラメータ検査を試す欄、SigV4 の署名鍵を WebCrypto で本当に計算する欄がある。CPU と GPU の解析時間、Lambda Web Adapter、ログインの IP 制限も説明する。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@400;700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0f1a0c);--ink:light-dark(#1c2418,#eaf3e4);--sub:light-dark(#56604f,#a9b8a0);
+--z:light-dark(#8bc34a,#7cb342);--zd:light-dark(#3f6d1c,#b5e08a);--zp:light-dark(#eef7e2,#18280f);
+--road:light-dark(#4a4f55,#3a3f44);--acc:#e8476b;--line:light-dark(#d7e3cc,#2c4020);--card:light-dark(#ffffff,#142210)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.75 "M PLUS Rounded 1c","Hiragino Maru Gothic ProN","Yu Gothic",sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,60px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.in{max-width:1180px;margin:0 auto}
+h1{font-size:clamp(32px,5vw,50px);line-height:1.1;margin:0 0 .4em;font-weight:800}
+h2{font-size:clamp(24px,3.2vw,34px);line-height:1.2;margin:0 0 .6em;font-weight:800}
+h3{font-size:19px;margin:1.2em 0 .3em}
+p{margin:.5em 0}
+a{color:var(--zd)}
+code{font-family:ui-monospace,Consolas,monospace;font-size:.92em;background:var(--zp);padding:1px 5px;border-radius:5px;overflow-wrap:anywhere}
+pre{overflow-x:auto;background:var(--zp);padding:14px;border-radius:12px;font-size:14px;line-height:1.5}
+.hero{background:var(--z);color:#14200c}
+:root[data-theme=dark] .hero{color:#0d1608}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .hero{color:#0d1608}}
+.hero .in{display:grid;grid-template-columns:minmax(0,5fr) auto minmax(0,6fr);gap:clamp(16px,2.5vw,36px);align-items:center}
+.figs{display:flex;align-items:flex-end;align-self:end}
+.figs img{height:clamp(240px,30vw,400px);width:auto;filter:drop-shadow(0 6px 0 rgba(20,32,12,.18))}
+.figs img+img{height:clamp(220px,27vw,360px);margin-left:-18px}
+@media(max-width:1060px){.hero .in{grid-template-columns:minmax(0,1fr) auto}.hero .in>svg{grid-column:1/-1}}
+@media(max-width:560px){.hero .in{grid-template-columns:minmax(0,1fr)}.figs{justify-content:center}.figs img{height:240px}.figs img+img{height:215px}}
+.hero p.lead{font-size:18px;max-width:34em}
+.nav{display:flex;gap:8px;flex-wrap:wrap;margin-top:18px}
+.nav a{flex:none;background:#14200c;color:#e9f6dc;text-decoration:none;padding:9px 14px;border-radius:99px;font-size:14px;font-weight:700}
+.nav a:focus-visible{outline:3px solid #fff;outline-offset:2px}
+svg text{font-family:inherit}
+.say{display:grid;grid-template-columns:64px minmax(0,1fr);gap:12px;margin:18px 0;align-items:start}
+.say.me{grid-template-columns:minmax(0,1fr) 64px}
+.say.me .who{order:2}
+.who{width:64px;text-align:center;font-size:12px;color:var(--sub);line-height:1.3}
+.who img{width:56px;height:56px;display:block;margin:0 auto 2px;border-radius:50%;border:2px solid var(--z)}
+.say.me .who img{border-color:#e87fb0}
+.bub{background:var(--zp);border-radius:18px;padding:12px 16px;max-width:46em}
+.say.me .bub{background:light-dark(#f1f1ee,#1f241c);justify-self:end}
+.bub b{color:var(--zd)}
+.alt{background:var(--zp)}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(18px,3vw,40px);align-items:start}
+@media(max-width:820px){.two{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px}
+.alt .panel{border-color:transparent}
+label{font-weight:700;font-size:14px}
+input[type=text]{width:100%;font:inherit;font-size:17px;padding:10px 14px;border-radius:12px;border:2px solid var(--line);background:var(--bg);color:var(--ink);min-height:46px}
+input[type=text]:focus-visible,button:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+button{font:inherit;font-size:14px;font-weight:700;min-height:40px;padding:6px 14px;border-radius:99px;border:2px solid var(--z);background:var(--bg);color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:var(--z);color:#14200c}
+.grams{display:flex;flex-wrap:wrap;gap:4px;margin:8px 0;max-height:150px;overflow:auto}
+.g{font-size:13px;padding:2px 7px;border-radius:7px;background:var(--zp);white-space:nowrap}
+.g.n2{background:light-dark(#dcefc6,#25401a)}.g.n3{background:light-dark(#c7e5a4,#2f5520)}
+.g i{font-style:normal;color:var(--sub);font-size:12px;margin-left:4px}
+.row{display:grid;grid-template-columns:8.5em minmax(0,1fr) 4.5em;gap:8px;align-items:center;font-size:14px;margin:5px 0}
+.bar{height:16px;background:light-dark(#edf1e8,#1c2a15);border-radius:6px;overflow:hidden;position:relative}
+.bar span{display:block;height:100%;background:var(--z);border-radius:6px}
+.bar.neg span{background:var(--acc)}
+.num{text-align:right;font-variant-numeric:tabular-nums}
+.small{font-size:13.5px;color:var(--sub)}
+.big{font-size:clamp(34px,5vw,52px);font-weight:800;line-height:1;color:var(--zd)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px;margin:18px 0}
+.stats div{padding:14px 0;border-top:3px solid var(--z)}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-top:14px}
+.steps>div{background:var(--card);border-radius:16px;padding:16px;border:1px solid var(--line)}
+.steps b.t{display:block;font-size:18px;margin-bottom:4px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14.5px}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th:first-child,td:first-child{text-align:left;white-space:normal}
+th{font-size:13px;color:var(--sub);font-weight:700}
+.hl{color:var(--acc);font-weight:800}
+.wrap th,.wrap td{white-space:normal;text-align:left}
+footer{font-size:13.5px;color:var(--sub)}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+.car{transition:transform .35s}
+</style>
+</head>
+<body>
+
+<header class="band hero">
+ <div class="in">
+  <div>
+   <h1>Lambda は URL を配るだけ。重い動画は S3 へ直行なのだ</h1>
+   <p class="lead"><a href="https://github.com/yomei-o/lambda_batch_base" style="color:#14200c">lambda_batch_base</a> は、<b>数 GB の動画をブラウザから上げて、AWS Batch で解析する</b>ための土台なのだ。受け口のサーバは C++ 版と Python 版があって、API もエラーの文言も同じ。どっちも Lambda でも手元でもそのまま動くのだ。どうしてそうなっているのか、ぼくと一緒に分解するのだ。</p>
+   <nav class="nav">
+    <a href="#upload">アップロード</a><a href="#job">解析の書き方</a><a href="#speed">CPU と GPU</a><a href="#sigv4">SDK なし</a><a href="#adapter">どこでも動く</a><a href="#login">ログイン</a><a href="#limit">つまずき</a>
+   </nav>
+  </div>
+  <div class="figs"><img src="img/zun_suit.webp" alt="スーツ姿でクリップボードを持つずんだもん" width="351" height="760"><img src="img/metan.webp" alt="四国めたん" width="284" height="760"></div>
+  <svg viewBox="0 0 560 300" role="img" aria-label="全体図：ブラウザは Lambda から URL をもらい、動画は S3 へ直接送る。解析は Batch のワーカーが S3 Files のマウント先で読む">
+   <defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#14200c"/></marker><marker id="ar3" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="20" markerHeight="20" orient="auto"><path d="M0 0L10 5L0 10z" fill="#e8476b"/></marker></defs>
+   <rect x="0" y="0" width="560" height="300" rx="22" fill="#e9f6dc"/>
+   <g transform="translate(20,108)">
+    <rect width="120" height="84" rx="10" fill="#fff" stroke="#14200c" stroke-width="3"/>
+    <rect x="12" y="14" width="96" height="44" rx="4" fill="#9fd3f5"/>
+    <path d="M30 50 l14-18 12 12 10-8 20 14z" fill="#3f6d1c"/>
+    <text x="60" y="76" text-anchor="middle" font-size="14" font-weight="700" fill="#14200c">ブラウザ</text>
+   </g>
+   <rect x="214" y="22" width="132" height="58" rx="12" fill="#3f6d1c"/>
+   <text x="280" y="47" text-anchor="middle" font-size="16" font-weight="800" fill="#fff">Lambda</text>
+   <text x="280" y="68" text-anchor="middle" font-size="12" fill="#e9f6dc">C++ か Python</text>
+   <path d="M120 108 C140 60 170 52 208 52" fill="none" stroke="#14200c" stroke-width="3" marker-end="url(#ar)"/>
+   <text x="22" y="44" font-size="13" font-weight="700" fill="#14200c">① URL ちょうだい</text>
+   <rect x="400" y="120" width="140" height="62" rx="12" fill="#fff" stroke="#14200c" stroke-width="3"/>
+   <text x="470" y="148" text-anchor="middle" font-size="18" font-weight="800" fill="#14200c">S3</text>
+   <text x="470" y="169" text-anchor="middle" font-size="12" fill="#14200c">マルチパート</text>
+   <path d="M142 150 H384" stroke="#e8476b" stroke-width="9" marker-end="url(#ar3)"/>
+   <text x="200" y="138" text-anchor="middle" font-size="13" font-weight="800" fill="#14200c">② 数 GB を直接 PUT</text><text x="200" y="176" text-anchor="middle" font-size="12" font-weight="700" fill="#14200c">（4 本並列）</text>
+   <rect x="214" y="222" width="132" height="58" rx="12" fill="#3f6d1c"/>
+   <text x="280" y="247" text-anchor="middle" font-size="16" font-weight="800" fill="#fff">AWS Batch</text>
+   <text x="280" y="268" text-anchor="middle" font-size="12" fill="#e9f6dc">CPU / GPU のワーカー</text>
+   <path d="M280 80 V214" stroke="#14200c" stroke-width="3" stroke-dasharray="6 5" marker-end="url(#ar)"/>
+   <text x="290" y="200" font-size="12" font-weight="700" fill="#14200c">③ SubmitJob</text>
+   <path d="M350 250 C420 250 470 230 470 190" fill="none" stroke="#14200c" stroke-width="3" marker-end="url(#ar)"/>
+   <text x="398" y="276" font-size="12" font-weight="700" fill="#14200c">/mnt/data で読む</text>
+  </svg>
+ </div>
+</header>
+
+<section class="band" id="upload">
+ <div class="in">
+  <h2>Lambda は 6 MB しか受け取れないのだ。だから通さない</h2>
+  <div class="two">
+   <div>
+    <div class="say me"><div class="bub">サーバに動画を POST すれば済む話ではなくて？</div><div class="who"><img src="img/metan_face.webp" alt="" width="56" height="56">めたん</div></div>
+    <div class="say"><div class="who"><img src="img/zun_face.webp" alt="" width="56" height="56">ずんだもん</div><div class="bub">Lambda の 1 回のリクエストは <b>6 MB まで</b>、動けるのは <b>最長 15 分</b>なのだ。数 GB の動画を通したら、どっちかに必ずぶつかるのだ。</div></div>
+    <div class="say"><div class="who"><img src="img/zun_face.webp" alt="" width="56" height="56">ずんだもん</div><div class="bub">そこで S3 の<b>マルチパートアップロード</b>を使うのだ。Lambda は「このパートはこの URL に PUT してね」という<b>署名付き URL（presigned URL）</b>を配るだけ。中身はブラウザから S3 へ直接行くから、Lambda は何 GB でも関係ないのだ。</div></div>
+    <div class="say me"><div class="bub">パートの大きさは決まっているのかしら？</div><div class="who"><img src="img/metan_face.webp" alt="" width="56" height="56">めたん</div></div>
+    <div class="say"><div class="who"><img src="img/zun_face.webp" alt="" width="56" height="56">ずんだもん</div><div class="bub">ふだんは 16 MB なのだ。でも S3 は <b>1 つのファイルを 10,000 パートまで</b>しか分けられないから、160 GB を超えるとパートを大きくするのだ。右に大きさを入れてみるのだ。計算は <code>upload_create</code> と同じことをこのページでやっているのだ。</div></div>
+   </div>
+   <div class="panel">
+    <label for="sz">ファイルの大きさ（GB）</label>
+    <input type="text" id="sz" value="4" inputmode="decimal" autocomplete="off">
+    <div class="chips" id="szc"></div>
+    <div id="upr"></div>
+    <p class="small">パートの大きさ：ふだん 16 MiB。10,000 パートを超えるときは「大きさ ÷ 10,000」を MiB 単位に切り上げ。URL は 1 回に 1,000 個まで出せるので、URL をもらう回数はパート数 ÷ 1,000。最大 5 TiB。</p>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="job">
+ <div class="in">
+  <h2>解析の種類は JSON に書くだけ。シェルは通さないのだ</h2>
+  <div class="two">
+   <div>
+    <div class="say"><div class="who"><img src="img/zun_face.webp" alt="" width="56" height="56">ずんだもん</div><div class="bub">何をするかは <code>spec/jobs.json</code> に<b>コマンドの列</b>で書くのだ。サーバもワーカーも、C++ 版も Python 版も同じファイルを読む。種類を増やすのにソースを直さなくていいのだ。</div></div>
+    <div class="say me"><div class="bub">利用者が入れた値をコマンドに埋めるなんて、怖くないかしら？</div><div class="who"><img src="img/metan_face.webp" alt="" width="56" height="56">めたん</div></div>
+    <div class="say"><div class="who"><img src="img/zun_face.webp" alt="" width="56" height="56">ずんだもん</div><div class="bub">だから 2 つ守っているのだ。① <b>シェルを通さず argv のまま</b>実行するから、<code>;</code> や <code>|</code> は何の意味も持たない。② パラメータは <b>種類ごとの正規表現</b>で検査して、合わなければジョブを出す前に断るのだ。右の「静止画の切り出し」で、fps にへんな値を入れてみるのだ。</div></div>
+    <div class="say"><div class="who"><img src="img/zun_face.webp" alt="" width="56" height="56">ずんだもん</div><div class="bub">ワーカーはジョブのフォルダに <code>status.json</code> と <code>log.txt</code> を書くのだ。Lambda と Batch は <b>S3 Files</b>（S3 バケットの NFS マウント）で同じバケットを <code>/mnt/data</code> として見ているから、ファイルを受け渡す処理がいらないのだ。手元ではただのフォルダなのだ。</div></div>
+   </div>
+   <div class="panel">
+    <h3 style="margin-top:0">種類 <code>frames</code>（動画から静止画を切り出す）</h3>
+    <label for="fps">パラメータ fps（パターン <code>^[0-9]+(\.[0-9]+)?$</code>）</label>
+    <input type="text" id="fps" value="1" autocomplete="off">
+    <div class="chips" id="fpsc"></div>
+    <div id="argv"></div>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="speed">
+ <div class="in">
+  <h2>どの機械で解くかも、ジョブの種類ごとに選べるのだ</h2>
+  <div class="two">
+   <div>
+    <div class="say"><div class="who"><img src="img/zun_face.webp" alt="" width="56" height="56">ずんだもん</div><div class="bub">サンプルの解析は 2 つあるのだ。<b>ナンバープレート認識</b>（mp4 → 通った車の時刻とナンバーの CSV）と、<b>360° 動画から 3D マップ</b>（COLMAP で位置合わせと深度推定）。<code>jobs.json</code> に <code>"batch": "gpu"</code> と書いた種類だけ GPU のキューに出るのだ。</div></div>
+    <div class="say"><div class="who"><img src="img/zun_face.webp" alt="" width="56" height="56">ずんだもん</div><div class="bub">ナンバー認識を CPU で解くと、時間の <b>96%</b> が推論だったのだ（デコード 33 秒、画素の変換 7 秒、推論 984 秒）。だから GPU にすると一気に縮むのだ。ただし GPU のマシンは<b>起動に約 5 分</b>かかるから、短い動画なら CPU でも負けないのだ。</div></div>
+    <div class="say me"><div class="bub">3D マップのほうはどのくらいかかるの？</div><div class="who"><img src="img/metan_face.webp" alt="" width="56" height="56">めたん</div></div>
+    <div class="say"><div class="who"><img src="img/zun_face.webp" alt="" width="56" height="56">ずんだもん</div><div class="bub">54 秒の 360° 動画で、g5.xlarge（A10G）でも <b>36 分</b>なのだ。そのうち 28 分が深度推定。Lambda の 15 分には絶対に入らないから、Batch に出すのが正解なのだ。</div></div>
+   </div>
+   <div class="panel">
+    <h3 style="margin-top:0">15 分の動画のナンバー認識</h3>
+    <div id="sp"></div>
+    <p class="small">docs/demo_lpr.md の実測。GPU の 2 つは ONNX Runtime + CUDA。AWS の GPU は別に起動の約 5 分がかかる（動いているマシンがあれば数十秒）。結果は CPU と同じ。</p>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="sigv4">
+ <div class="in">
+  <h2>AWS SDK は使わず、署名から自分で書いているのだ</h2>
+  <div class="two">
+   <div>
+    <div class="say me"><div class="bub">S3 も Batch も、普通は SDK で呼ぶものよね？</div><div class="who"><img src="img/metan_face.webp" alt="" width="56" height="56">めたん</div></div>
+    <div class="say"><div class="who"><img src="img/zun_face.webp" alt="" width="56" height="56">ずんだもん</div><div class="bub">C++ の AWS SDK は大きくて、Lambda の zip もビルドも重くなるのだ。必要なのは S3 と Batch のいくつかの API だけだから、<b>SigV4 署名</b>を自分で書いたのだ（<code>cpp/main/aws_sigv4.h</code>、<code>python/aws_sigv4.py</code>）。</div></div>
+    <div class="say"><div class="who"><img src="img/zun_face.webp" alt="" width="56" height="56">ずんだもん</div><div class="bub">しくみは <b>HMAC-SHA256 を 4 回</b>重ねるだけなのだ。秘密鍵に日付、地域、サービス、<code>aws4_request</code> の順で鍵をかけて、できた鍵でリクエストの要約に署名する。日付ごと・地域ごとに鍵が変わるから、もし漏れても被害が狭いのだ。</div></div>
+    <div class="say"><div class="who"><img src="img/zun_face.webp" alt="" width="56" height="56">ずんだもん</div><div class="bub">右の欄は AWS の説明書の例の鍵（本物ではないのだ）で、ブラウザの WebCrypto で本当に計算しているのだ。最後が説明書と同じ <code>c4afb1cc…</code> になるのだ。テストでは C++ と Python、Python と botocore の署名が一致することも確かめているのだ。</div></div>
+   </div>
+   <div class="panel">
+    <label for="sk">秘密鍵（説明書の例。本物は入れないでね）</label>
+    <input type="text" id="sk" value="wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY" autocomplete="off" spellcheck="false">
+    <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:8px">
+     <div><label for="sd">日付</label><input type="text" id="sd" value="20150830" autocomplete="off"></div>
+     <div><label for="sr">地域</label><input type="text" id="sr" value="us-east-1" autocomplete="off"></div>
+     <div><label for="sv">サービス</label><input type="text" id="sv" value="iam" autocomplete="off"></div>
+    </div>
+    <div id="chain" style="margin-top:12px"></div>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="adapter">
+ <div class="in">
+  <h2>普通の HTTP サーバを、そのまま Lambda に載せるのだ</h2>
+  <div class="say me"><div class="bub">Lambda 用に書いたサーバが、手元でもそのまま動くのはどうして？</div><div class="who"><img src="img/metan_face.webp" alt="" width="56" height="56">めたん</div></div>
+  <div class="say"><div class="who"><img src="img/zun_face.webp" alt="" width="56" height="56">ずんだもん</div><div class="bub">サーバは Lambda のことを何も知らないのだ。C++ 版は cpp-httplib、Python 版は FastAPI の<b>普通の HTTP サーバ</b>。Lambda の中では、横で <b>lambda-adapter</b>（C++ で書いた小さなプログラム）が動いていて、Lambda から来たイベントを HTTP のリクエストに直して localhost のサーバに渡し、返事をイベントの形に戻すのだ。</div></div>
+  <div class="steps">
+   <div><b class="t">同じ API</b>ルートも入出力も、失敗したときの文言も C++ と Python で同じ。テストは同じ手順を両方のサーバに流すのだ。</div>
+   <div><b class="t">同じ置き場所</b>ジョブのフォルダは <code>DATA_ROOT/jobs/&lt;id&gt;/</code>。Lambda と Batch ではそこが S3 Files、手元ではただのフォルダなのだ。</div>
+   <div><b class="t">手元はワーカーを子プロセスで</b>Batch の設定が無ければ、ジョブは手元のワーカー（C++ か Python）を起動して解くのだ。</div>
+   <div><b class="t">DB も切り替え</b>手元は SQLite、AWS では RDS の MySQL。テーブルはサーバが最初に作るのだ。</div>
+  </div>
+  <div class="say" style="margin-top:22px"><div class="who"><img src="img/zun_face.webp" alt="" width="56" height="56">ずんだもん</div><div class="bub">元にしたアダプタには穴があったのだ。Cookie を渡さない、Set-Cookie を 1 つしか返せない、<b>送信元 IP を渡さない</b>。最後のは大事で、サーバからは全員が 127.0.0.1 に見えてしまうから、IP の制限が素通りになるのだ。直して、偽の Lambda Runtime API で確かめるテスト（<code>tests/test_adapter.py</code>）も足したのだ。</div></div>
+ </div>
+</section>
+
+<section class="band alt" id="login">
+ <div class="in">
+  <h2>ログインは 2 つの入り口。ローカルアカウントは社内からだけなのだ</h2>
+  <div class="two">
+   <div>
+    <div class="say"><div class="who"><img src="img/zun_face.webp" alt="" width="56" height="56">ずんだもん</div><div class="bub">入り口は <b>ローカルアカウント</b>（ユーザ名とパスワード）と <b>Safie アカウント</b>（OAuth2）の 2 つなのだ。ファイルとジョブは<b>会社ごと</b>で、同じ会社のメンバーなら誰が上げたものも見られるのだ。</div></div>
+    <div class="say"><div class="who"><img src="img/zun_face.webp" alt="" width="56" height="56">ずんだもん</div><div class="bub">ローカルアカウントのログインは、<b>許した IP の範囲（<code>ADMIN_ALLOWED_CIDRS</code>）からだけ</b>なのだ。前は管理者だけ見ていて、一般ユーザは社外からでもパスワードで入れてしまったのだ。今は権限にかかわらず、<b>ユーザを調べる前に</b> IP を見るのだ。</div></div>
+    <div class="say me"><div class="bub">ユーザを調べる前、というのが大事なのね。</div><div class="who"><img src="img/metan_face.webp" alt="" width="56" height="56">めたん</div></div>
+    <div class="say"><div class="who"><img src="img/zun_face.webp" alt="" width="56" height="56">ずんだもん</div><div class="bub">そうなのだ。外からだと、いるユーザもいないユーザも<b>同じ答え</b>になるから、「そのユーザがいるか」も外には分からないのだ。Safie アカウントのログインは社外からでも使えるのだ。</div></div>
+   </div>
+   <div class="panel">
+    <h3 style="margin-top:0">どこから、どの入り口で入れるか</h3>
+    <div class="scroll"><table class="wrap">
+     <thead><tr><th>入り口</th><th>社内（許した範囲）</th><th>社外</th></tr></thead>
+     <tbody>
+      <tr><td>ローカルアカウント（root など管理者）</td><td>○</td><td class="hl">×</td></tr>
+      <tr><td>ローカルアカウント（一般ユーザ）</td><td>○</td><td class="hl">×（前は○だった）</td></tr>
+      <tr><td>Safie アカウント（OAuth）</td><td>○</td><td>○</td></tr>
+     </tbody>
+    </table></div>
+    <p class="small">外から断られると <code>{"status":"fail","message":"login is not allowed from this network"}</code>。画面には「Safie アカウントでログインしてください」と出る。ブラウザでないアプリ向けに、乱数のチケットで OAuth の結果を受け取る方式もある。</p>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="limit">
+ <div class="in">
+  <h2>動かすまでに、つまずいたところなのだ</h2>
+  <div class="steps">
+   <div><b class="t">S3 Files は少し遅れる</b>マウント先に書いたものが S3 に出るまで約 1 分。ダウンロードの URL は、出るまで「1 分くらい待って」を返すのだ。</div>
+   <div><b class="t">ルートは root の 0755</b>uid 1000 のワーカーは <code>jobs/</code> を作れないのだ。所有者のメタデータ付きの印のオブジェクトを S3 に置いておくのだ。</div>
+   <div><b class="t">NAT への道が要る</b>プライベートサブネットに NAT への既定ルートが無いと、Lambda から Batch の API がタイムアウトするのだ。</div>
+   <div><b class="t">ログインは 1 人 1 セッション</b>同じユーザで別の場所からログインすると、前のトークンは使えなくなるのだ。</div>
+  </div>
+  <div class="say" style="margin-top:22px"><div class="who"><img src="img/zun_face.webp" alt="" width="56" height="56">ずんだもん</div><div class="bub">ファイルを上げて重い解析をするのが lambda_batch_base。ライブカメラをつなぎっぱなしにして見張るほうは、対になる <a href="https://yomei-o.github.io/stream_watch_base/zunda.html">stream_watch_base の解説</a>を見るのだ。</div></div>
+  <div class="say me"><div class="bub">Lambda には軽い仕事だけさせて、重いものは直接 S3 と Batch に任せる。役割の分け方が肝なのね。</div><div class="who"><img src="img/metan_face.webp" alt="" width="56" height="56">めたん</div></div>
+ </div>
+</section>
+
+<footer class="band">
+ <div class="in">
+  出典：<a href="https://github.com/yomei-o/lambda_batch_base">yomei-o/lambda_batch_base</a> の README、<code>docs/demo_lpr.md</code>、<code>docs/demo_pano3d.md</code>、<code>spec/jobs.json</code>、<code>python/testsv_api_batch.py</code>、<code>python/testsv_api_user.py</code>。SigV4 の例の値は AWS の説明書のもの。ずんだもん・四国めたんのイラストは<a href="https://zunko.jp/con_illust.html">東北ずん子・ずんだもんプロジェクトの公式素材</a>を<a href="https://zunko.jp/guideline.html">ガイドライン</a>に沿って切り抜いて使っています（SSS合同会社）。
+ </div>
+</footer>
+
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const fmt=n=>n.toLocaleString("ja-JP");
+function row(label,frac,val,neg){return '<div class="row"><span>'+label+'</span><div class="bar'+(neg?' neg':'')+'"><span style="width:'+Math.max(1,Math.min(100,frac*100)).toFixed(1)+'%"></span></div><span class="num">'+val+'</span></div>'}
+
+// ---- アップロードの計算（python/testsv_api_batch.py の upload_create と同じ）----
+const MiB=1048576,MAXP=10000;
+function human(b){return b>=1099511627776?(b/1099511627776).toFixed(2)+" TiB":b>=1073741824?(b/1073741824).toFixed(1)+" GiB":(b/MiB).toFixed(0)+" MiB"}
+function upl(){
+  const gb=parseFloat($("sz").value);
+  if(!(gb>0)){$("upr").innerHTML='<p class="small">数字を入れてね</p>';return}
+  const size=Math.round(gb*1073741824);
+  if(size>5*1099511627776){$("upr").innerHTML='<p class="hl">5 TiB を超えるので bad size で断るのだ</p>';return}
+  let ps=16*MiB;
+  if(Math.ceil(size/ps)>MAXP) ps=Math.ceil(Math.ceil(size/MAXP)/MiB)*MiB;
+  const cnt=Math.ceil(size/ps),calls=Math.ceil(cnt/1000),lam=Math.ceil(size/(6*1000*1000));
+  $("upr").innerHTML='<div class="stats" style="grid-template-columns:repeat(3,minmax(0,1fr))">'+
+   '<div><span class="big">'+human(ps)+'</span><br><span class="small">パートの大きさ</span></div>'+
+   '<div><span class="big">'+fmt(cnt)+'</span><br><span class="small">パートの数</span></div>'+
+   '<div><span class="big">'+fmt(calls)+'</span><br><span class="small">URL をもらう回数</span></div></div>'+
+   '<p>もし Lambda を通したら、6 MB ずつに切って <b class="hl">'+fmt(lam)+' 回</b>のリクエストが要るのだ。直接なら Lambda に来るのは URL をもらう '+fmt(calls)+' 回と、始めと終わりの 2 回だけなのだ。</p>';
+}
+[["100 MB",0.1],["4 GB",4],["50 GB",50],["500 GB",500],["5 TB",5120]].forEach(([t,v])=>{const b=document.createElement("button");b.textContent=t;b.onclick=()=>{$("sz").value=v;upl()};$("szc").appendChild(b)});
+$("sz").addEventListener("input",upl);upl();
+
+// ---- jobs.json の frames：正規表現で検査して argv を作る ----
+const PAT=/^[0-9]+(\.[0-9]+)?$/;
+const STEPS=[["mkdir","{out}/frames"],["ffmpeg","-hide_banner","-nostdin","-y","-i","{input}","-vf","fps={fps}","-q:v","2","{out}/frames/%06d.jpg"]];
+function job(){
+  const v=$("fps").value;
+  if(!PAT.test(v)){$("argv").innerHTML='<p><b class="hl">断るのだ</b>：<code>bad parameter: fps</code>。ジョブは出ないし、コマンドも動かないのだ。</p>';return}
+  const sub=a=>a.replace("{input}","/mnt/data/uploads/…/movie.mp4").replace("{out}","/mnt/data/jobs/…/out").replace("{fps}",v);
+  $("argv").innerHTML='<p class="small">通ったのだ。実行するのはこの argv（1 要素が 1 つの引数。シェルは使わない）：</p>'+
+   STEPS.map(s=>'<div class="grams">'+s.map(a=>'<span class="g">'+esc(sub(a))+'</span>').join("")+'</div>').join("");
+}
+["1","0.5","2; rm -rf /","1 && curl evil","$(id)"].forEach(t=>{const b=document.createElement("button");b.textContent=t;b.onclick=()=>{$("fps").value=t;job()};$("fpsc").appendChild(b)});
+$("fps").addEventListener("input",job);job();
+
+// ---- 15 分の動画の解析時間 ----
+const SP=[["Fargate 4 vCPU",546,"546 秒"],["AWS g4dn（T4）",31,"31 秒"],["RTX 3090",22,"22 秒"]];
+$("sp").innerHTML=SP.map(([l,s,t])=>row(l,s/546,t)).join("")+row("g4dn の起動",300/546,"約 300 秒",true);
+
+// ---- SigV4 の署名鍵（WebCrypto の HMAC-SHA256）----
+const enc=new TextEncoder();
+async function hmac(key,msg){const k=await crypto.subtle.importKey("raw",key,{name:"HMAC",hash:"SHA-256"},false,["sign"]);return new Uint8Array(await crypto.subtle.sign("HMAC",k,enc.encode(msg)))}
+const hex=a=>Array.from(a,b=>b.toString(16).padStart(2,"0")).join("");
+let seq=0;
+async function sig(){
+  const my=++seq;
+  if(!window.crypto||!crypto.subtle){$("chain").innerHTML='<p class="small">このブラウザでは WebCrypto が使えないのだ（https で開いてね）</p>';return}
+  let k=enc.encode("AWS4"+$("sk").value);const out=[];
+  for(const [name,id] of [["kDate","sd"],["kRegion","sr"],["kService","sv"],["kSigning",null]]){
+    const m=id?$(id).value:"aws4_request";k=await hmac(k,m);out.push([name,m,hex(k)]);
+  }
+  if(my!==seq)return;
+  const ok=out[3][2]==="c4afb1cc5771d871763a393e44b703571b55cc28424d1a5e86da6ed3c154a4b9";
+  $("chain").innerHTML=out.map(([n,m,h])=>'<div style="margin:6px 0"><b>'+n+'</b> = HMAC(前の鍵, "'+esc(m)+'")<br><code style="font-size:12.5px">'+h+'</code></div>').join("")+
+   '<p class="small">'+(ok?'説明書の例と<b>一致</b>したのだ。':'値を変えると、どこか 1 文字でも鍵が全部変わるのだ。')+'</p>';
+}
+["sk","sd","sr","sv"].forEach(i=>$(i).addEventListener("input",sig));sig();
+</script>
+
+</body>
+</html>

@@ -4,6 +4,8 @@ AWS Lambda の上に、**数 GB のファイルを S3 へ直接アップロー�
 載せるためのベースです。HTTP サーバは **C++ 版と Python 版の 2 つがあり、API も動きも同じ**です。
 どちらでも Lambda で動き、手元でもそのまま動きます。
 
+しくみの解説（ずんだもんと四国めたんの会話、計算を試せる欄つき）: **[docs/zunda.html](https://yomei-o.github.io/lambda_batch_base/zunda.html)**
+
 ```
 ブラウザ / gradio ──(1) upload_create ──▶ Lambda (C++ か Python) ──▶ S3 CreateMultipartUpload
        │                                     │
@@ -172,7 +174,7 @@ FFmpeg は LGPL 2.1 で、静的リンクしているので、配るときは FF
 |---|---|
 | `PORT` | 待ち受けポート（既定 8080） |
 | `ADMIN_USER` / `ADMIN_PASSWORD` | 最初の super ユーザ（既定 root、パスワード未設定なら乱数をログに出す） |
-| `ADMIN_ALLOWED_CIDRS` | super / admin がログインしてよい送信元（既定 `127.0.0.1/32`） |
+| `ADMIN_ALLOWED_CIDRS` | ローカルアカウントでログインしてよい送信元（権限にかかわらず。既定 `127.0.0.1/32`）。Safie アカウントのログインには掛けない |
 | `APP_SECRET` | 署名付き URL（ローカル保存時）の鍵。Lambda では必ず設定する |
 | `SQLITE_PATH` | SQLite のファイル（既定 `test_db.db`） |
 | `RDS_PROXY_HOST` `USER_NAME` `PASSWORD` `DB_NAME` `DB_PORT` `DB_TLS` | MySQL（C++ は `-DUSE_MYSQL=ON` でビルド、Python は `RDS_PROXY_HOST` があれば MySQL） |

@@ -62,7 +62,7 @@ async function adminLogin(user_id,passwd)
  var r = JSON.parse(res);
     //println(res);
     if (r["status"] != "success") {
-        throw "error";
+        throw (r["message"] === "login is not allowed from this network") ? "ip" : "error";
         return;
     }
     access_token = r["access_token"];
@@ -104,7 +104,8 @@ async function adminLogin(user_id,passwd)
                 // window.location.href = "company_settings.html";
             } catch (error) {
                 console.error("ログインエラー:", error);
-                setErrorMsg("ログインに失敗しました。IDまたはパスワードをご確認ください。");
+                setErrorMsg(error === "ip" ? "このネットワークからはログインできません（社内ネットワークから使ってください）。"
+                                           : "ログインに失敗しました。IDまたはパスワードをご確認ください。");
             } finally {
                 setIsLoading(false);
             }

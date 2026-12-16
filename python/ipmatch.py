@@ -3,8 +3,8 @@ from fastapi import FastAPI, Request, HTTPException, Depends
 import sys
 
 
-# super / admin がログインしてよい送信元。環境変数 ADMIN_ALLOWED_CIDRS（カンマ区切り）、
-# 未設定なら 127.0.0.1/32 だけ。C++ 版 ipmatch.h と同じ。
+# ローカルアカウントでログインしてよい送信元（権限にかかわらず）。環境変数 ADMIN_ALLOWED_CIDRS（カンマ区切り）、
+# 未設定なら 127.0.0.1/32 だけ。C++ 版 ipmatch.h と同じ。Safie アカウント（OAuth）のログインには掛けない。
 import os
 ALLOWED_CIDRS = [c.strip() for c in os.environ.get("ADMIN_ALLOWED_CIDRS", "127.0.0.1/32").split(",") if c.strip()]
 

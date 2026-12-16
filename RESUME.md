@@ -20,6 +20,13 @@
 * デモ 2 つ: 車番認識（`html/lpr/`、`docs/demo_lpr.md`）、360° 動画から 3D マップ＋写真の撮影位置
   （`html/pano3d/`、`docs/demo_pano3d.md`）。どちらも AWS で確認済み
 
+* **ローカルアカウントのログインは権限にかかわらず社内ネットワークだけ**（2026-12-16、バグ修正）。前は super / admin
+  だけ IP を見て、一般ユーザは社外からもパスワードで入れた。SafieDev/VoiceIncome-Collab と同じく `/api/user/v0/login` は
+  ユーザを調べる前に IP を見る（範囲は `ADMIN_ALLOWED_CIDRS`、名前はそのまま）。Safie（OAuth）のログインには掛けない。
+  断ったら `message: "login is not allowed from this network"`（無いユーザでも同じ答え）、画面はその旨を出す。
+  テストは `tests/test_login_ip.py`、`test_oauth_mock` は外として立てて OAuth は通ることも見る
+* C++ のビルドは `sh tools/build_lowpri.sh [ターゲット]`（優先度を下げて VS 2022 で）
+
 ## 次にやること
 
 * 車番認識の推論を AWS では GPU に（ONNX Runtime + CUDA）。時間の 96% が推論（15 分の動画、4 スレッドで実測）

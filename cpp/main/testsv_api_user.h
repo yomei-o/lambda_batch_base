@@ -437,13 +437,9 @@ namespace user {
         return ret;
     }
 
-    // 社内ネットワーク限定でログインさせる権限かどうか
-    // user 権限（一般ユーザ）は社外ネットワークからでもログインできる
-    // super / admin 権限は社内ネットワーク（ipmatch.h の CIDR）からのみログインできる
-    static inline bool is_internal_network_only(std::string type)
-    {
-        return (type != "user");
-    }
+    // ローカルアカウント（ユーザ名とパスワード）のログインは、権限にかかわらず社内ネットワーク（ipmatch.h の CIDR、
+    // 環境変数 ADMIN_ALLOWED_CIDRS）からだけ。社外からは Safie アカウント（OAuth）でログインする。
+    static const char* const LOGIN_IP_DENIED = "login is not allowed from this network";
 
     inline static json api_user_login_req(json& param, std::string auth,const httplib::Request& req) {
         json ret;
@@ -459,18 +455,16 @@ namespace user {
         }
         catch (...) {}
 
+        // ユーザを調べる前に断る（ユーザがあるかどうかも社外には教えない）
+        std::string client_ip = get_client_ip(req);
+        if (!ip_matches_cidr(client_ip)) {
+            fprintf(stderr, "####Login denied (internal network only) user=%s ip=%s\n", us.c_str(), client_ip.c_str());
+            ret["message"] = LOGIN_IP_DENIED;
+            return ret;
+        }
         usr = db_user_get_user(db, us);
         if (usr == nullptr) {
             return ret;
-        }
-        if (is_internal_network_only(usr["type"])) {
-            std::string client_ip = get_client_ip(req);
-            if (!ip_matches_cidr(client_ip))
-            {
-                fprintf(stderr, "####Login denied (internal network only) user=%s type=%s ip=%s\n",
-                    us.c_str(), ((std::string)usr["type"]).c_str(), client_ip.c_str());
-                return ret;
-            }
         }
         return api_user_login(param, auth);
     }

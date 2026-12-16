@@ -417,11 +417,9 @@ def session_listall(
     return res
 
 
-# 社内ネットワーク限定でログインさせる権限かどうか
-# user 権限（一般ユーザ）は社外ネットワークからでもログインできる
-# super / admin 権限は社内ネットワーク（ipmatch の CIDR）からのみログインできる
-def is_internal_network_only(user_type: str) -> bool:
-    return user_type != "user"
+# ローカルアカウント（ユーザ名とパスワード）のログインは、権限にかかわらず社内ネットワーク（ipmatch の CIDR、
+# 環境変数 ADMIN_ALLOWED_CIDRS）からだけ。社外からは Safie アカウント（OAuth）でログインする。
+LOGIN_IP_DENIED = "login is not allowed from this network"
 
 
 def user_add(db: Session, skey: str, user: dict) -> dict:
@@ -589,14 +587,14 @@ async def api_user_login(request: Request,
         pass
     res = {"status":"fail"}
 
+    # ユーザを調べる前に断る（ユーザがあるかどうかも社外には教えない）
+    if not ipmatch.is_ip_in_cidrs(request):
+        print("#### login denied (internal network only) user=" + str(body.get("user")), file=sys.stderr)
+        return {"status": "fail", "message": LOGIN_IP_DENIED}
     if "user" not in body:
         return res
     tuser = get_user(db, body["user"])
     if tuser is None:
-        return res
-    if is_internal_network_only(tuser.type) and not ipmatch.is_ip_in_cidrs(request):
-        print("#### login denied (internal network only) user="
-            + str(body["user"]) + " type=" + str(tuser.type), file=sys.stderr)
         return res
 
     res=user_login(db, body)

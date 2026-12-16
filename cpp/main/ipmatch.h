@@ -39,8 +39,8 @@ bool ip_matches_cidr(const std::string& ip_str, const std::string& cidr) {
 bool ip_matches_cidr(const std::string& client_ip)
 {
     bool is_allowed = false;
-    // super / admin がログインしてよい送信元。環境変数 ADMIN_ALLOWED_CIDRS（カンマ区切り）、
-    // 未設定なら 127.0.0.1/32 だけ。Python 版 ipmatch.py と同じ。
+    // ローカルアカウントでログインしてよい送信元（権限にかかわらず）。環境変数 ADMIN_ALLOWED_CIDRS（カンマ区切り）、
+    // 未設定なら 127.0.0.1/32 だけ。Python 版 ipmatch.py と同じ。Safie アカウント（OAuth）のログインには掛けない。
     static std::vector<std::string> allowed_cidrs = [] {
         std::vector<std::string> v;
         const char* e = getenv("ADMIN_ALLOWED_CIDRS");

@@ -33,7 +33,9 @@ const LBB = (() => {
       try {
         const r = await fetch("/api/user/v0/login", {method: "POST", headers: {"Content-Type": "application/json"},
                               body: JSON.stringify({user: $("user").value, password: $("pass").value})}).then((r) => r.json());
-        if (r.status !== "success") throw new Error("ユーザ名かパスワードが違います");
+        if (r.status !== "success")
+          throw new Error(r.message === "login is not allowed from this network"
+            ? "このネットワークからはローカルアカウントでログインできません。Safie アカウントでログインしてください。" : "ユーザ名かパスワードが違います");
         sessionStorage.setItem("access_token", r.access_token);
         sessionStorage.setItem("email", $("user").value);
         location.replace(home);

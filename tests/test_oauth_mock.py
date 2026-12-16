@@ -102,7 +102,10 @@ def run(kind, port, workdir):
                 "JOBS_SPEC": os.path.join(ROOT, "spec", "jobs.json"), "PYTHONUTF8": "1",
                 "SAFIE_CLIENT_ID": "cid", "SAFIE_CLIENT_SECRET": "sec",
                 "SAFIE_AUTHORIZE_URL": m + "/authorize", "SAFIE_TOKEN_URL": m + "/token",
-                "SAFIE_USER_INFO_URL": m + "/userinfo"})
+                "SAFIE_USER_INFO_URL": m + "/userinfo",
+                # ローカルアカウントのログインは社内ネットワークだけ。ここ（127.0.0.1）は外として扱い、
+                # Safie（OAuth）ではログインできて、ローカルアカウントでは断られることを確かめる
+                "ADMIN_ALLOWED_CIDRS": "10.0.0.0/8"})
     cmd = ([os.path.join(ROOT, "build", "Release", "lambda_server.exe" if os.name == "nt" else "lambda_server")]
            if kind == "cpp" else [sys.executable, os.path.join(ROOT, "python", "lambda_server.py")])
     log = open(os.path.join(workdir, "server.log"), "wb")
@@ -111,6 +114,10 @@ def run(kind, port, workdir):
         check(wait_up(port, p), "server did not start")
         c = Client(base)
         check(c.call("/api/auth/v0/config")["enabled"] is True, "config")
+        r = c.call("/api/user/v0/login", {"user": "root", "password": "adminpw"}, need_success=False)
+        check(r.get("status") == "fail" and r.get("message") == "login is not allowed from this network", r)
+        r = c.call("/api/user/v0/login", {"user": "nobody", "password": "x"}, need_success=False)
+        check(r.get("message") == "login is not allowed from this network", "same answer for unknown user %r" % r)
 
         # 1) ブラウザの流れ
         end = follow(base + "/api/auth/safie-auth?return=/html/api_user.html")
